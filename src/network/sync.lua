@@ -65,7 +65,38 @@ function N.doSync(reason)
 		N.setStatus("Reading live hive...", C.Sky)
 	end
 
-	local body, err = T.buildPayload(true)
+	-- Change-aware sync: upload full ~160 KB snapshot on manual trigger, first boot, every
+	-- SNAP_SEC (4h), or when hive/gear/polar/beequips structure changes. Otherwise send a
+	-- lightweight hourly StatMonitor telemetry-only POST (~15-25 KB).
+	local nowSec = os.time()
+	local needFull = (reason ~= "auto") or (ST.lastSnapAt == 0) or ((nowSec - ST.lastSnapAt) >= (G.Const.SNAP_SEC or 14400))
+	local sig = ""
+	if not needFull then
+		local cached = G.Readers.Stats.readCache()
+		if cached then
+			sig = T.computeStructuralSig(cached)
+			if sig ~= ST.lastSnapSig then
+				needFull = true
+			end
+		else
+			needFull = true
+		end
+	end
+
+	local body, err
+	local isTeleOnly = false
+	if needFull then
+		body, err, sig = T.buildPayload(true)
+	else
+		body, err = T.buildTelemetryOnlyPayload()
+		if body then
+			isTeleOnly = true
+		else
+			-- Fallback cleanly if telemetry buffer is too small (e.g. just reset)
+			body, err, sig = T.buildPayload(false)
+			needFull = true
+		end
+	end
 	if not body then
 		ST.sending = false
 		if UI.sendBtn then
@@ -87,8 +118,10 @@ function N.doSync(reason)
 		end
 		local w = waits[i]
 		if w > 0 then
-			N.setStatus("Retry " .. i .. "/3 in " .. w .. "s...", C.Gold)
-			Env.tWait(w)
+			local jitter = math.random(0, 3)
+			local delaySec = w + jitter
+			N.setStatus("Retry " .. i .. "/3 in " .. delaySec .. "s...", C.Gold)
+			Env.tWait(delaySec)
 		end
 
 		local okC, res = pcall(Env.httpReq, {
@@ -111,7 +144,11 @@ function N.doSync(reason)
 				local gid = p and p.graphLogId
 				local dok = p and p.discordSent
 				local dcSuffix = dok and " -> DC" or ""
-				if code == 208 then
+				if isTeleOnly then
+					msg = (code == 208 and "Graph up to date" or ("Graph #" .. tostring(gid or "?") .. " saved")) .. dcSuffix
+					col = code == 208 and C.Sky or C.Grn
+					kind = code == 208 and "info" or "ok"
+				elseif code == 208 then
 					if gid then
 						msg = "Up to date · G#" .. tostring(gid) .. dcSuffix
 					else
@@ -154,12 +191,24 @@ function N.doSync(reason)
 
 	if ok then
 		ST.lastSent = os.date("%H:%M")
+		ST.failStreak = 0
+		if needFull and not isTeleOnly then
+			ST.lastSnapAt = os.time()
+			if sig ~= "" then
+				ST.lastSnapSig = sig
+			end
+		end
 		ST.nextAt = os.time() + G.Const.SYNC_SEC
 		if G.Buffer and (reason == "auto" or (os.time() - G.Buffer.windowStart >= 3300)) then
 			T.resetBuf(true)
 		end
 	elseif reason == "auto" then
-		ST.nextAt = os.time() + 900
+		ST.failStreak = (ST.failStreak or 0) + 1
+		local backoff = 900 * (2 ^ math.min(ST.failStreak - 1, 2))
+		if backoff > 3600 then
+			backoff = 3600
+		end
+		ST.nextAt = os.time() + backoff
 	end
 
 	ST.sending = false

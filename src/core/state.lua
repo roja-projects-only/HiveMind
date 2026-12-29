@@ -95,6 +95,7 @@ G.Const = {
 	CFG_FILE = "bss_sync_config.json",
 	BUF_FILE = "bss_telemetry_buf_" .. UID .. ".json",
 	SYNC_SEC = 3600,
+	SNAP_SEC = 14400,
 	BUFF_SEC = 6,
 	HONEY_SEC = 60,
 }
@@ -106,6 +107,9 @@ G.State = {
 	testing = false,
 	nextAt = os.time() + G.Const.SYNC_SEC,
 	lastSent = "Never",
+	lastSnapAt = 0,
+	lastSnapSig = "",
+	failStreak = 0,
 	cleaned = false,
 }
 

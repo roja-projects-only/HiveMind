@@ -267,14 +267,146 @@ function T.buildTelemetry(isTest)
 	}
 end
 
+-- Lightweight structural signature to detect meaningful hive/gear/amulet/beequip changes
+-- between 4-hour full snapshot uploads while keeping hourly StatMonitor telemetry active.
+function T.computeStructuralSig(stats)
+	if type(stats) ~= "table" then
+		return ""
+	end
+	local parts = {}
+	parts[#parts + 1] = tostring(stats.EquippedCollector or "")
+	parts[#parts + 1] = tostring(stats.EquippedSprinkler or "")
+	if type(stats.EquippedAccessories) == "table" then
+		local accKeys = {}
+		for k in pairs(stats.EquippedAccessories) do
+			accKeys[#accKeys + 1] = tostring(k)
+		end
+		table.sort(accKeys)
+		for i = 1, #accKeys do
+			local k = accKeys[i]
+			parts[#parts + 1] = k .. "=" .. tostring(stats.EquippedAccessories[k] or "")
+		end
+	end
+	-- Polar Power
+	local pp = ""
+	local mods = stats.Modifiers and stats.Modifiers.MaxBeeEnergy and stats.Modifiers.MaxBeeEnergy._ and stats.Modifiers.MaxBeeEnergy._.Mods
+	if type(mods) == "table" then
+		for i = 1, #mods do
+			local m = mods[i]
+			if type(m) == "table" and m.Src == "Polar Power" and type(m.Combo) == "number" then
+				pp = tostring(math.floor(m.Combo + 0.5))
+				break
+			end
+		end
+	end
+	parts[#parts + 1] = "pp:" .. pp
+	-- Active Hive Combos
+	local comboKeys = {}
+	if type(stats.HiveCombos) == "table" and type(stats.HiveCombos.Active) == "table" then
+		for k, v in pairs(stats.HiveCombos.Active) do
+			if v then
+				comboKeys[#comboKeys + 1] = tostring(type(v) == "string" and v or k)
+			end
+		end
+		table.sort(comboKeys)
+	end
+	parts[#parts + 1] = "hc:" .. table.concat(comboKeys, ",")
+	-- Beequip Case occupancy count
+	local caseCnt = 0
+	if type(stats.Beequips) == "table" and type(stats.Beequips.Case) == "table" then
+		for _ in pairs(stats.Beequips.Case) do
+			caseCnt = caseCnt + 1
+		end
+	end
+	parts[#parts + 1] = "bq:" .. tostring(caseCnt)
+	-- Amulets keys + mod count
+	local amKeys = {}
+	if type(stats.Amulets) == "table" then
+		for k, v in pairs(stats.Amulets) do
+			local mc = 0
+			if type(v) == "table" and type(v.Mods) == "table" then
+				mc = #v.Mods
+			end
+			amKeys[#amKeys + 1] = tostring(k) .. ":" .. tostring(mc)
+		end
+		table.sort(amKeys)
+	end
+	parts[#parts + 1] = "am:" .. table.concat(amKeys, ",")
+	-- All 50 honeycomb cells
+	local hc = stats.Honeycomb
+	if type(hc) == "table" then
+		for x = 1, 5 do
+			local col = hc["x" .. tostring(x)]
+			if type(col) == "table" then
+				for y = 1, 10 do
+					local c = col["y" .. tostring(y)]
+					if type(c) == "table" and c.Type then
+						local g = "0"
+						if type(c.Traits) == "table" then
+							for ti = 1, #c.Traits do
+								if c.Traits[ti] == "Gifted" then
+									g = "1"
+									break
+								end
+							end
+						end
+						local mt = ""
+						if type(c.Mutas) == "table" then
+							for mk, mv in pairs(c.Mutas) do
+								mt = tostring(mk) .. "=" .. tostring(mv)
+								break
+							end
+						end
+						local eqNames = {}
+						if type(c.Equips) == "table" then
+							for _, ev in pairs(c.Equips) do
+								if type(ev) == "table" and ev.T then
+									eqNames[#eqNames + 1] = tostring(ev.T)
+								end
+							end
+							table.sort(eqNames)
+						end
+						parts[#parts + 1] = tostring(x) .. "," .. tostring(y) .. ":" .. tostring(c.Type) .. ":" .. tostring(c.Lvl or 0) .. ":" .. g .. ":" .. mt .. ":" .. table.concat(eqNames, "+")
+					end
+				end
+			end
+		end
+	end
+	return table.concat(parts, "|")
+end
+
+function T.buildTelemetryOnlyPayload()
+	if not (G.Config.recordGraphs and G.Buffer) then
+		return nil, "Telemetry recording disabled"
+	end
+	if (os.time() - G.Buffer.windowStart < 60) and #G.Buffer.backpack < 2 then
+		return nil, "Waiting for telemetry samples"
+	end
+	local env = {
+		action = "telemetry",
+		accountUserId = LP.UserId,
+		username = LP.Name,
+		accountLabel = BADGE,
+		executor = U.exec(),
+		sendDiscord = G.Config.sendDiscord == true,
+		hourlyTelemetry = T.buildTelemetry(false),
+	}
+	local h = G.GetWebhook()
+	if h ~= "" then
+		env.discordWebhook = h
+	end
+	return U.enc(env), nil
+end
+
 function T.buildPayload(withTele)
 	local s = Stats.getStats(20)
 	if not s then
 		return nil, "ClientStatCache unavailable"
 	end
+	local sig = T.computeStructuralSig(s)
 	local env = {
 		snapshot = {
-			exporterVersion = "2.3",
+			exporterVersion = "2.4",
 			timestamp = os.time(),
 			user = {
 				Name = LP.Name,
@@ -294,7 +426,7 @@ function T.buildPayload(withTele)
 			env.hourlyTelemetry = T.buildTelemetry(false)
 		end
 	end
-	return U.enc(env), nil
+	return U.enc(env), nil, sig
 end
 
 G.Telemetry = T
