@@ -108,7 +108,22 @@ function U.esc(s)
 	end))
 end
 
+local ARR_MT = {}
+
+function U.arr(t)
+	local out = {}
+	if type(t) == "table" then
+		for i = 1, #t do
+			out[i] = t[i]
+		end
+	end
+	return setmetatable(out, ARR_MT)
+end
+
 function U.isArr(t)
+	if getmetatable(t) == ARR_MT then
+		return true
+	end
 	local n = 0
 	local m = 0
 	for k in pairs(t) do

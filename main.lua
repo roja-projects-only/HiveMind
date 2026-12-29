@@ -332,7 +332,22 @@ _G.BlueHiveSync._mods["core/json"] = function()
 		end))
 	end
 
+	local ARR_MT = {}
+
+	function U.arr(t)
+		local out = {}
+		if type(t) == "table" then
+			for i = 1, #t do
+				out[i] = t[i]
+			end
+		end
+		return setmetatable(out, ARR_MT)
+	end
+
 	function U.isArr(t)
+		if getmetatable(t) == ARR_MT then
+			return true
+		end
 		local n = 0
 		local m = 0
 		for k in pairs(t) do
@@ -1054,6 +1069,16 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 		T.saveBuf()
 	end
 
+	local function asArr(list)
+		local out = {}
+		if type(list) == "table" then
+			for i = 1, #list do
+				out[i] = list[i]
+			end
+		end
+		return U.arr(out)
+	end
+
 	function T.buildTelemetry(isTest)
 		local buf = G.Buffer
 		if not buf then
@@ -1073,6 +1098,15 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 		local em = Env.clamp(math.floor(math.max(0, now - buf.windowStart) / 60), 0, 60)
 		if #hl == 0 or hl[#hl].m ~= em then
 			hl[#hl + 1] = { m = em, h = ch, lh = cl }
+		end
+
+		local buffsOut = {}
+		if type(buf.buffs) == "table" then
+			for k, v in pairs(buf.buffs) do
+				if type(v) == "table" and #v > 0 then
+					buffsOut[k] = asArr(v)
+				end
+			end
 		end
 
 		return {
@@ -1105,13 +1139,13 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 				isBoosted = false,
 			},
 			series = {
-				honeyPerMin = hl,
-				honey12h = buf.honey12h,
-				backpack = buf.backpack,
-				statusChanges = buf.statusChanges,
-				fields = buf.fields,
-				buffs = buf.buffs,
-				planters = World.planters(),
+				honeyPerMin = asArr(hl),
+				honey12h = asArr(buf.honey12h),
+				backpack = asArr(buf.backpack),
+				statusChanges = asArr(buf.statusChanges),
+				fields = asArr(buf.fields),
+				buffs = buffsOut,
+				planters = asArr(World.planters()),
 				statDeltas = {
 					bossKills = math.max(0, cc.bossKills - (sc.bossKills or 0)),
 					vicKills = math.max(0, cc.vicKills - (sc.vicKills or 0)),
