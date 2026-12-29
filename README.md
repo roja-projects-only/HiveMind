@@ -10,7 +10,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/roja-projects-only/Hi
 
 - Always loads the latest built `main.lua` directly from GitHub Raw CDN (no paste limits, zero Vercel deploy usage).
 - **Read-Only Sync & Telemetry:** The account sync and StatMonitor pipeline never calls `FireServer`, `InvokeServer`, equips, teleports, item commands, or function hooks.
-- **Opt-In VIP Server Monitor:** Integrated natively in the **Monitor** tab (formerly standalone `BSS-Monitor`). Starts **PAUSED** by default (`autoStart = false`); when explicitly started in a private server you own, it checks player hive level requirements, runs `/kick` or `/ban` chat commands via `VirtualInputManager`, supports mobile webhook fallback with `@mention` + tap-to-copy commands, and sends moderation embeds to its own dedicated Discord webhook URL.
+- **Opt-In VIP Server Monitor:** Integrated natively in the **Monitor** tab (formerly standalone `BSS-Monitor`). Starts **PAUSED** by default (`autoStart = false`); when explicitly started in a private server you own, it checks player hive level requirements, runs `/kick` or `/ban` chat commands via `VirtualInputManager`, automatically escalates rejoining kicked players to `/ban` (`Ban on Rejoin`, on by default), supports mobile webhook fallback with `@mention` + tap-to-copy commands, and sends moderation embeds to its own dedicated Discord webhook URL.
 - **No Secrets Stored Here:** Your `Ingest URL`, `X-BSS-Key`, StatMonitor webhook, Monitor webhook, Discord User ID, and whitelist stay strictly on your device inside `bss_sync_config.json`.
 
 ## Setup

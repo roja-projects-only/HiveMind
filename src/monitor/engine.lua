@@ -14,6 +14,7 @@ local State = {
 	LastScanResults = {},
 	PendingBans = {},
 	NoHiveDataSince = {},
+	KickHistory = {},
 }
 
 local Engine = {}
@@ -51,6 +52,31 @@ local function notifyUI()
 	end
 end
 
+local function recordKick(playerName, reasonType, reason, hiveData, checkResult, wasBan)
+	local prev = State.KickHistory[playerName]
+	local count = (prev and prev.count or 0) + 1
+	local entry = {
+		count = count,
+		reasonType = reasonType or (prev and prev.reasonType) or "requirements",
+		lastReason = reason or (prev and prev.lastReason) or "",
+		lastHive = hiveData or (prev and prev.lastHive) or nil,
+		lastCheck = checkResult or (prev and prev.lastCheck) or nil,
+		lastTime = os.time(),
+		banned = (wasBan == true) or (prev and prev.banned == true) or false,
+	}
+	State.KickHistory[playerName] = entry
+	return entry
+end
+
+local function shouldEscalate(playerName)
+	local m = mcfg()
+	if not m.banOnRejoin then
+		return false
+	end
+	local hist = State.KickHistory[playerName]
+	return hist ~= nil and hist.count >= 1
+end
+
 function State.Log(actionType, msg)
 	log(actionType, msg)
 end
@@ -80,7 +106,7 @@ function Engine.ScanOnly()
 	return State.LastScanResults
 end
 
-function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeout, manualOverride)
+function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeout, manualOverride, forceBan)
 	maxRetries = maxRetries or 3
 	timeout = timeout or 10
 
@@ -94,12 +120,27 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 	local hook = Webhook()
 	local isMobile = chat.IsMobile()
 	local initialTimeout = isMobile and 3 or timeout
+	local useBan = (forceBan == true) or (not m.useKick)
+	local isEsc = (forceBan == true)
+	local actionName = useBan and "ban" or "kick"
+	local cmdType = useBan and "Ban" or "Kick"
+
+	local prevBan = State.BannedPlayers[playerName]
+	local reasonType = (prevBan and prevBan.reasonType) or "requirements"
+	local hiveRef = prevBan and prevBan.hiveData or State.LastScanResults[playerName]
+	local checkRef = prevBan and prevBan.checkResult or nil
 
 	State.PendingBans[playerName] = {
 		startTime = os.clock(),
 		reason = reason,
 		attempts = 0,
 		verified = false,
+		action = actionName,
+		escalated = isEsc,
+		reasonType = reasonType,
+		hiveData = hiveRef,
+		checkResult = checkRef,
+		historyRecorded = prevBan and prevBan.historyRecorded == true or false,
 	}
 
 	for attempt = 1, maxRetries do
@@ -111,13 +152,12 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 		State.PendingBans[playerName].attempts = attempt
 
 		local success, method
-		if m.useKick then
-			success, method = chat.SendKickCommand(playerName)
-		else
+		if useBan then
 			success, method = chat.SendBanCommand(playerName)
+		else
+			success, method = chat.SendKickCommand(playerName)
 		end
 
-		local cmdType = m.useKick and "Kick" or "Ban"
 		if success then
 			log("Ban", string.format("%s command sent for %s (attempt %d/%d) via %s", cmdType, playerName, attempt, maxRetries, tostring(method)))
 		else
@@ -130,23 +170,37 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 		local waitTimeout = (attempt == 1 and isMobile) and initialTimeout or timeout
 		local waitStart = os.clock()
 		while (os.clock() - waitStart) < waitTimeout do
-			if State.PendingBans[playerName] and State.PendingBans[playerName].verified then
+			local pend = State.PendingBans[playerName]
+			if pend and pend.verified then
 				State.BannedPlayers[playerName] = {
 					time = os.time(),
 					reason = reason,
 					verified = true,
 					attempts = attempt,
+					action = actionName,
+					escalated = isEsc,
+					reasonType = reasonType,
+					hiveData = hiveRef,
+					checkResult = checkRef,
+					historyRecorded = pend.historyRecorded == true,
 				}
 				State.PendingBans[playerName] = nil
 				return true, "Verified (player left)"
 			end
 
 			if not State.IsPlayerInServer(playerName) then
+				local recorded = pend and pend.historyRecorded == true or false
 				State.BannedPlayers[playerName] = {
 					time = os.time(),
 					reason = reason,
 					verified = true,
 					attempts = attempt,
+					action = actionName,
+					escalated = isEsc,
+					reasonType = reasonType,
+					hiveData = hiveRef,
+					checkResult = checkRef,
+					historyRecorded = recorded,
 				}
 				State.PendingBans[playerName] = nil
 				log("BanVerified", playerName .. " is no longer in server (confirmed)")
@@ -174,20 +228,27 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 			log("Mobile", "VIM removal did not work for " .. playerName .. " (webhook not configured)")
 		end
 
+		local pend = State.PendingBans[playerName]
 		State.BannedPlayers[playerName] = {
 			time = os.time(),
 			reason = reason,
 			mobileMode = true,
 			webhookNotified = webhookOk,
 			lastNotifyTime = webhookOk and os.time() or nil,
+			action = actionName,
+			escalated = isEsc,
+			reasonType = reasonType,
+			hiveData = hiveRef,
+			checkResult = checkRef,
+			historyRecorded = pend and pend.historyRecorded == true or false,
 		}
 		State.PendingBans[playerName] = nil
 
 		if webhookOk then
-			local hiveData = State.LastScanResults[playerName] or { totalBees = 0, giftedCount = 0, avgLevel = 0 }
-			local checkResult = Scanner().CheckRequirements(hiveData)
+			local hiveData = hiveRef or { totalBees = 0, giftedCount = 0, avgLevel = 0 }
+			local checkResult = checkRef or Scanner().CheckRequirements(hiveData)
 			Env.tSpawn(function()
-				hook.SendMobileBanNotification(playerName, hiveData, checkResult)
+				hook.SendMobileBanNotification(playerName, hiveData, checkResult, useBan)
 			end)
 		end
 
@@ -195,6 +256,7 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 	end
 
 	-- Desktop: all retries exhausted
+	local pend = State.PendingBans[playerName]
 	log("BanFailed", string.format("Failed to remove %s after %d attempts — player still in server!", playerName, maxRetries))
 	State.BannedPlayers[playerName] = {
 		time = os.time(),
@@ -202,6 +264,12 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 		verified = false,
 		attempts = maxRetries,
 		failed = true,
+		action = actionName,
+		escalated = isEsc,
+		reasonType = reasonType,
+		hiveData = hiveRef,
+		checkResult = checkRef,
+		historyRecorded = pend and pend.historyRecorded == true or false,
 	}
 	State.PendingBans[playerName] = nil
 
@@ -255,7 +323,11 @@ function Engine.CheckPlayer(playerName, hiveData)
 		return true, checkResult.reason
 	end
 
-	log("Ban", playerName .. ": " .. checkResult.reason)
+	local forceBan = shouldEscalate(playerName)
+	local useBan = forceBan or (not m.useKick)
+	local actionName = useBan and "ban" or "kick"
+
+	log("Ban", playerName .. ": " .. checkResult.reason .. (forceBan and " (rejoined — escalating to /ban)" or ""))
 
 	if not m.dryRun then
 		State.BannedPlayers[playerName] = {
@@ -263,21 +335,34 @@ function Engine.CheckPlayer(playerName, hiveData)
 			reason = checkResult.reason,
 			pending = true,
 			verified = false,
+			action = actionName,
+			escalated = forceBan,
+			reasonType = "requirements",
+			hiveData = hiveData,
+			checkResult = checkResult,
+			historyRecorded = false,
 		}
 
 		local hiveDataRef = hiveData
 		local checkResultRef = checkResult
 
 		Env.tSpawn(function()
-			local success, verifyResult = Engine.ExecuteBanWithVerification(playerName, checkResultRef.reason, 3, 10)
+			local success, verifyResult = Engine.ExecuteBanWithVerification(playerName, checkResultRef.reason, 3, 10, false, forceBan)
 			if success then
 				log("BanVerified", playerName .. ": " .. verifyResult)
-				if State.BannedPlayers[playerName] and State.BannedPlayers[playerName].pending then
-					State.BannedPlayers[playerName].pending = nil
-					State.BannedPlayers[playerName].verified = true
+				local bp = State.BannedPlayers[playerName]
+				if bp then
+					if bp.pending then
+						bp.pending = nil
+						bp.verified = true
+					end
+					if not bp.historyRecorded then
+						recordKick(playerName, "requirements", checkResultRef.reason, hiveDataRef, checkResultRef, useBan)
+						bp.historyRecorded = true
+					end
 				end
 				if hook and G.IsMonitorWebhookConfigured() then
-					hook.SendBanNotification(playerName, hiveDataRef, checkResultRef)
+					hook.SendBanNotification(playerName, hiveDataRef, checkResultRef, useBan, forceBan)
 				end
 			else
 				log("BanFailed", playerName .. ": " .. verifyResult)
@@ -285,13 +370,15 @@ function Engine.CheckPlayer(playerName, hiveData)
 			notifyUI()
 		end)
 	else
-		local cmd = m.useKick and "/kick" or "/ban"
-		log("Ban", "[DRY RUN] Would send: " .. cmd .. " " .. playerName)
+		local cmd = useBan and "/ban" or "/kick"
+		log("Ban", "[DRY RUN] Would send: " .. cmd .. " " .. playerName .. (forceBan and " (rejoined)" or ""))
 		State.BannedPlayers[playerName] = {
 			time = os.time(),
 			reason = checkResult.reason,
 			details = checkResult.details,
 			dryRun = true,
+			action = actionName,
+			escalated = forceBan,
 		}
 	end
 
@@ -312,34 +399,55 @@ function Engine.ManualBan(playerName)
 	end
 
 	local m = mcfg()
-	log("Ban", "Manual removal initiated: " .. target)
+	local forceBan = shouldEscalate(target)
+	local useBan = forceBan or (not m.useKick)
+	local actionName = useBan and "ban" or "kick"
+	log("Ban", "Manual " .. actionName .. " initiated: " .. target .. (forceBan and " (rejoined)" or ""))
 
 	if not m.dryRun then
 		State.BannedPlayers[target] = {
 			time = os.time(),
-			reason = "Manual action",
+			reason = forceBan and "Manual ban (rejoined)" or "Manual action",
 			pending = true,
 			verified = false,
+			action = actionName,
+			escalated = forceBan,
+			reasonType = "manual",
+			hiveData = State.LastScanResults[target],
+			historyRecorded = false,
 		}
 		notifyUI()
 
 		Env.tSpawn(function()
-			local success, verifyResult = Engine.ExecuteBanWithVerification(target, "Manual action", 3, 10, true)
+			local success, verifyResult = Engine.ExecuteBanWithVerification(target, forceBan and "Manual ban (rejoined)" or "Manual action", 3, 10, true, forceBan)
 			if success then
 				log("BanVerified", "Manual removal succeeded: " .. target .. " - " .. verifyResult)
+				local bp = State.BannedPlayers[target]
+				if bp then
+					if bp.pending then
+						bp.pending = nil
+						bp.verified = true
+					end
+					if not bp.historyRecorded then
+						recordKick(target, "manual", bp.reason, bp.hiveData, bp.checkResult, useBan)
+						bp.historyRecorded = true
+					end
+				end
 			else
 				log("BanFailed", "Manual removal failed: " .. target .. " - " .. verifyResult)
 			end
 			notifyUI()
 		end)
-		return true, (m.useKick and "Kick" or "Ban") .. " initiated (verifying...)"
+		return true, (useBan and "Ban" or "Kick") .. " initiated (verifying...)"
 	else
-		local cmd = m.useKick and "/kick" or "/ban"
+		local cmd = useBan and "/ban" or "/kick"
 		log("Ban", "[DRY RUN] Would send: " .. cmd .. " " .. target)
 		State.BannedPlayers[target] = {
 			time = os.time(),
-			reason = "Manual action",
+			reason = forceBan and "Manual ban (rejoined)" or "Manual action",
 			dryRun = true,
+			action = actionName,
+			escalated = forceBan,
 		}
 		notifyUI()
 		return true, "DRY RUN"
@@ -387,9 +495,10 @@ function Engine.RunCycle()
 					local hiveData = State.LastScanResults[playerName]
 					if hiveData then
 						local checkResult = scan.CheckRequirements(hiveData)
+						local forceBan = (banData.action == "ban") or (banData.escalated == true)
 						banData.lastNotifyTime = os.time()
 						Env.tSpawn(function()
-							hook.SendMobileBanNotification(playerName, hiveData, checkResult)
+							hook.SendMobileBanNotification(playerName, hiveData, checkResult, forceBan)
 						end)
 						log("Mobile", "Re-sent webhook alert for " .. playerName .. " (still in server)")
 					end
@@ -418,25 +527,34 @@ function Engine.RunCycle()
 						end
 						local missingFor = math.floor(os.clock() - State.NoHiveDataSince[playerName])
 						if missingFor >= scanTimeout then
-							log("Ban", string.format("%s: no hive data for %ds — kicking (scan timeout)", playerName, missingFor))
+							local escalateTimeout = shouldEscalate(playerName)
+							local useBan = escalateTimeout or (not m.useKick)
+							local cmdLabel = useBan and "ban" or "kick"
+							log("Ban", string.format("%s: no hive data for %ds — %sing (scan timeout%s)", playerName, missingFor, cmdLabel, escalateTimeout and ", rejoined" or ""))
 							if not m.dryRun then
 								Env.tSpawn(function()
-									local ok, err = Chat().SendKickCommand(playerName)
-									if ok then
-										log("BanVerified", "Kick command sent for " .. playerName .. " (scan timeout)")
+									local ok, err
+									if useBan then
+										ok, err = Chat().SendBanCommand(playerName)
 									else
-										log("BanFailed", "Failed to kick " .. playerName .. ": " .. tostring(err))
+										ok, err = Chat().SendKickCommand(playerName)
+									end
+									if ok then
+										log("BanVerified", (useBan and "Ban" or "Kick") .. " command sent for " .. playerName .. " (scan timeout)")
+									else
+										log("BanFailed", "Failed to " .. cmdLabel .. " " .. playerName .. ": " .. tostring(err))
 									end
 									notifyUI()
 								end)
 							else
-								log("Ban", "[DRY RUN] Would kick " .. playerName .. " for scan timeout")
+								log("Ban", "[DRY RUN] Would /" .. cmdLabel .. " " .. playerName .. " for scan timeout")
 							end
 							State.KickedTimeouts[playerName] = {
 								time = os.time(),
 								elapsedSeconds = missingFor,
 								reason = "No hive data (scan timeout)",
 								dryRun = m.dryRun,
+								wasBan = useBan,
 							}
 							State.NoHiveDataSince[playerName] = nil
 						end
@@ -572,6 +690,7 @@ function Engine.Init()
 	State.LastScanResults = {}
 	State.PendingBans = {}
 	State.NoHiveDataSince = {}
+	State.KickHistory = {}
 
 	local now = os.clock()
 	local list = Players:GetPlayers()
@@ -586,16 +705,93 @@ function Engine.Init()
 		if player == LP then
 			return
 		end
-		State.PlayerJoinTimes[player.Name] = os.clock()
-		log("PlayerJoin", player.Name .. " joined the server")
+		local name = player.Name
+		State.PlayerJoinTimes[name] = os.clock()
+		log("PlayerJoin", name .. " joined the server")
 
+		-- Clear stale completed ban/kick guard so returning players are never skipped
+		if not State.PendingBans[name] then
+			local prev = State.BannedPlayers[name]
+			if prev and not prev.pending then
+				State.BannedPlayers[name] = nil
+			end
+		end
+
+		local m = mcfg()
 		if State.IsRunning and G.IsMonitorWebhookConfigured() then
 			local count = #Players:GetPlayers()
-			local maxP = mcfg().maxPlayers or 6
+			local maxP = m.maxPlayers or 6
 			Env.tSpawn(function()
-				Webhook().SendPlayerJoinNotification(player.Name, count, maxP)
+				Webhook().SendPlayerJoinNotification(name, count, maxP)
 			end)
 		end
+
+		-- Immediate /ban escalation if a previously kicked player rejoins
+		local hist = State.KickHistory[name]
+		if hist
+			and hist.count >= 1
+			and not G.IsWhitelisted(name)
+			and State.IsRunning
+			and m.banOnRejoin
+			and (hist.reasonType == "requirements" or hist.reasonType == "manual")
+			and not State.PendingBans[name]
+		then
+			log("Ban", name .. " rejoined after previous removal — escalating to /ban")
+			if m.dryRun then
+				log("Ban", "[DRY RUN] Would send: /ban " .. name .. " (rejoined after kick)")
+				State.BannedPlayers[name] = {
+					time = os.time(),
+					reason = "Rejoined after kick",
+					dryRun = true,
+					action = "ban",
+					escalated = true,
+				}
+			else
+				State.BannedPlayers[name] = {
+					time = os.time(),
+					reason = "Rejoined after kick",
+					pending = true,
+					verified = false,
+					action = "ban",
+					escalated = true,
+					reasonType = hist.reasonType,
+					hiveData = hist.lastHive,
+					checkResult = hist.lastCheck,
+					historyRecorded = false,
+				}
+				local histRef = hist
+				Env.tSpawn(function()
+					Env.tWait(1.5)
+					if not State.IsRunning or not G.State.alive then
+						return
+					end
+					if not State.IsPlayerInServer(name) or G.IsWhitelisted(name) then
+						State.BannedPlayers[name] = nil
+						return
+					end
+					local success, verifyResult = Engine.ExecuteBanWithVerification(name, "Rejoined after kick", 3, 10, false, true)
+					if success then
+						log("BanVerified", name .. " (rejoined ban): " .. verifyResult)
+						histRef.banned = true
+						local bp = State.BannedPlayers[name]
+						if bp then
+							if bp.pending then
+								bp.pending = nil
+								bp.verified = true
+							end
+							bp.historyRecorded = true
+						end
+						if G.IsMonitorWebhookConfigured() then
+							Webhook().SendBanNotification(name, histRef.lastHive, histRef.lastCheck, true, true)
+						end
+					else
+						log("BanFailed", name .. " (rejoined ban): " .. verifyResult)
+					end
+					notifyUI()
+				end)
+			end
+		end
+
 		notifyUI()
 	end)
 
@@ -605,39 +801,57 @@ function Engine.Init()
 		end
 		local name = player.Name
 		local hook = Webhook()
+		local pend = State.PendingBans[name]
+		local bp = State.BannedPlayers[name]
 
-		if State.PendingBans[name] then
-			State.PendingBans[name].verified = true
-			State.PendingBans[name].leftAt = os.time()
+		if pend then
+			pend.verified = true
+			pend.leftAt = os.time()
+			if not pend.historyRecorded then
+				recordKick(name, pend.reasonType, pend.reason, pend.hiveData, pend.checkResult, pend.action == "ban")
+				pend.historyRecorded = true
+				if bp then
+					bp.historyRecorded = true
+				end
+			end
 			log("BanVerified", name .. " has left the server (removal confirmed)")
 		end
 
-		if State.BannedPlayers[name]
-			and not State.BannedPlayers[name].verified
-			and not State.BannedPlayers[name].pending
-			and not State.PendingBans[name]
+		if bp
+			and not bp.verified
+			and not bp.pending
+			and not pend
 		then
-			State.BannedPlayers[name].verified = true
+			bp.verified = true
+			if not bp.dryRun and not bp.historyRecorded then
+				recordKick(name, bp.reasonType, bp.reason, bp.hiveData, bp.checkResult, bp.action == "ban")
+				bp.historyRecorded = true
+			end
 			log("BanVerified", name .. " has left the server (removal confirmed)")
 			if State.IsRunning and hook and G.IsMonitorWebhookConfigured() then
-				local attempts = State.BannedPlayers[name].attempts or 0
+				local attempts = bp.attempts or 0
 				Env.tSpawn(function()
 					hook.SendBanVerifiedNotification(name, "Player left server", attempts)
 				end)
 			end
 		end
 
-		if State.KickedTimeouts[name] then
-			log("BanVerified", name .. " has left the server (scan timeout kick confirmed)")
+		local kt = State.KickedTimeouts[name]
+		if kt then
+			if not kt.dryRun then
+				recordKick(name, "timeout", "No hive data (scan timeout)", nil, nil, kt.wasBan == true)
+			end
+			log("BanVerified", name .. " has left the server (scan timeout " .. (kt.wasBan and "ban" or "kick") .. " confirmed)")
 			if State.IsRunning and hook and G.IsMonitorWebhookConfigured() then
-				local elapsed = State.KickedTimeouts[name].elapsedSeconds
+				local elapsed = kt.elapsedSeconds
+				local wasBan = kt.wasBan == true
 				Env.tSpawn(function()
-					hook.SendKickConfirmedNotification(name, elapsed)
+					hook.SendKickConfirmedNotification(name, elapsed, wasBan)
 				end)
 			end
 		end
 
-		local wasRemoved = State.BannedPlayers[name] or State.PendingBans[name] or State.KickedTimeouts[name]
+		local wasRemoved = bp or pend or kt
 		local joinTime = State.PlayerJoinTimes[name]
 		local playtime = joinTime and math.floor(os.clock() - joinTime) or nil
 

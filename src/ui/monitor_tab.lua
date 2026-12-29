@@ -106,6 +106,11 @@ function MonitorTab.build(win)
 		end
 	end, "Switches between /kick and /ban chat commands.")
 
+	fCtrl:Switch("Ban on Rejoin", mcfg.banOnRejoin, function(v)
+		mcfg.banOnRejoin = v
+		G.SaveConfig()
+	end, "Automatically /ban players who rejoin after being kicked.")
+
 	local manualIn = fCtrl:TextBox("Player to kick/ban", "", nil, false)
 	manualBtn = fCtrl:Button(mcfg.useKick and "Kick Player" or "Ban Player", function()
 		local target = manualIn.Get()
@@ -476,7 +481,8 @@ function MonitorTab.build(win)
 				badge = "F"
 			end
 			local row = makeRow(bannedBox, bg, ac, 22)
-			Th.txt(row, name, 10.5, ac, Enum.Font.GothamMedium, {
+			local labelTxt = name .. (data.escalated and " [BAN]" or "")
+			Th.txt(row, labelTxt, 10.5, ac, Enum.Font.GothamMedium, {
 				Position = UDim2.fromOffset(8, 0),
 				Size = UDim2.new(1, -34, 1, 0),
 				TextTruncate = Enum.TextTruncate.AtEnd,

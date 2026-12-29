@@ -138,78 +138,122 @@ function Webhook.SendPlayerLeaveNotification(playerName, playerCount, maxPlayers
 	return Webhook.Send(embed)
 end
 
-function Webhook.SendBanNotification(playerName, hiveData, checkResult)
+function Webhook.SendBanNotification(playerName, hiveData, checkResult, useBan, escalated)
 	local m = G.Config.monitor
-	local pct = (checkResult and checkResult.percentAtLevel or 0) * 100
-	local reqPct = (m.requiredPercent or 0.80) * 100
+	local isBan = (useBan == true) or (not m.useKick)
+	local isEsc = (escalated == true)
+
+	local title
+	if m.dryRun then
+		title = E.dryrun .. (isBan and "  DRY RUN — Would Ban" or "  DRY RUN — Would Kick")
+	elseif isEsc then
+		title = E.ban .. "  Player Banned (Rejoined)"
+	elseif isBan then
+		title = E.ban .. "  Player Banned"
+	else
+		title = E.ban .. "  Player Kicked"
+	end
+
+	local description
+	if m.dryRun then
+		description = string.format(
+			">>> **%s** would be %s — DRY RUN active, no action taken.",
+			playerName,
+			isBan and "banned" or "kicked"
+		)
+	elseif isEsc then
+		description = string.format(">>> **%s** rejoined after being kicked and was banned.", playerName)
+	elseif isBan then
+		description = string.format(">>> **%s** was banned for not meeting requirements.", playerName)
+	else
+		local suffix = m.banOnRejoin and " Next rejoin will `/ban`." or ""
+		description = string.format(">>> **%s** was kicked for not meeting requirements.%s", playerName, suffix)
+	end
+
+	local fields = {}
+	if hiveData then
+		fields[#fields + 1] = {
+			name = E.hive .. " Hive Stats",
+			value = string.format(
+				"```\n🐝 Bees: %d   ⭐ Gifted: %d\n📈 Avg Level: %.1f\n```",
+				hiveData.totalBees or 0,
+				hiveData.giftedCount or 0,
+				hiveData.avgLevel or 0
+			),
+			inline = false,
+		}
+	end
+	if checkResult then
+		local pct = (checkResult.percentAtLevel or 0) * 100
+		local reqPct = (m.requiredPercent or 0.80) * 100
+		fields[#fields + 1] = {
+			name = E.fail .. " Requirement",
+			value = string.format("`%.0f%%` at LVL %d+ — needed `%.0f%%`", pct, m.minimumLevel or 17, reqPct),
+			inline = false,
+		}
+	end
 
 	local embed = {
-		title = m.dryRun and (E.dryrun .. "  DRY RUN — Would Ban") or (E.ban .. "  Player Banned"),
+		title = title,
 		color = m.dryRun and Webhook.COLORS.YELLOW or Webhook.COLORS.RED,
-		description = m.dryRun
-			and string.format(">>> **%s** would be banned — DRY RUN active, no action taken.", playerName)
-			or string.format(">>> **%s** was removed for not meeting requirements.", playerName),
-		fields = U.arr({
-			{
-				name = E.hive .. " Hive Stats",
-				value = string.format(
-					"```\n🐝 Bees: %d   ⭐ Gifted: %d\n📈 Avg Level: %.1f\n```",
-					hiveData.totalBees or 0,
-					hiveData.giftedCount or 0,
-					hiveData.avgLevel or 0
-				),
-				inline = false,
-			},
-			{
-				name = E.fail .. " Requirement",
-				value = string.format("`%.0f%%` at LVL %d+ — needed `%.0f%%`", pct, m.minimumLevel or 17, reqPct),
-				inline = false,
-			},
-		}),
+		description = description,
 	}
+	if #fields > 0 then
+		embed.fields = U.arr(fields)
+	end
 	return Webhook.Send(embed)
 end
 
-function Webhook.SendMobileBanNotification(playerName, hiveData, checkResult)
+function Webhook.SendMobileBanNotification(playerName, hiveData, checkResult, forceBan)
 	local m = G.Config.monitor
-	local pct = (checkResult and checkResult.percentAtLevel or 0) * 100
-	local reqPct = (m.requiredPercent or 0.80) * 100
-	local command = (m.useKick and "/kick " or "/ban ") .. playerName
+	local useBan = (forceBan == true) or (not m.useKick)
+	local command = (useBan and "/ban " or "/kick ") .. playerName
+	local isEsc = (forceBan == true)
+
+	local desc = isEsc
+		and string.format(">>> **%s** rejoined after kick, and auto-ban failed. Use the command below to ban manually.", playerName)
+		or string.format(">>> Auto-removal failed for **%s**. Use the command below to remove manually.", playerName)
+
+	local fields = {
+		{
+			name = E.mobile .. " Mobile — Tap to Copy",
+			value = "`" .. command .. "`",
+			inline = false,
+		},
+		{
+			name = E.desktop .. " Desktop",
+			value = "```\n" .. command .. "\n```",
+			inline = false,
+		},
+	}
+
+	if hiveData then
+		fields[#fields + 1] = {
+			name = E.hive .. " Hive Stats",
+			value = string.format(
+				"🐝 %d bees · ⭐ %d gifted · 📈 Avg LVL %.1f",
+				hiveData.totalBees or 0,
+				hiveData.giftedCount or 0,
+				hiveData.avgLevel or 0
+			),
+			inline = false,
+		}
+	end
+	if checkResult then
+		local pct = (checkResult.percentAtLevel or 0) * 100
+		local reqPct = (m.requiredPercent or 0.80) * 100
+		fields[#fields + 1] = {
+			name = E.fail .. " Requirement",
+			value = string.format("`%.0f%%` at LVL %d+ — needed `%.0f%%`", pct, m.minimumLevel or 17, reqPct),
+			inline = false,
+		}
+	end
 
 	local embed = {
-		title = m.dryRun and (E.dryrun .. "  DRY RUN — Would Need Manual Action") or (E.alert .. "  Action Required — Remove Player"),
+		title = m.dryRun and (E.dryrun .. "  DRY RUN — Would Need Manual Action") or (E.alert .. (isEsc and "  Action Required — Ban Player (Rejoined)" or "  Action Required — Remove Player")),
 		color = m.dryRun and Webhook.COLORS.YELLOW or Webhook.COLORS.RED,
-		description = string.format(
-			">>> Auto-removal failed for **%s**. Use the command below to remove manually.",
-			playerName
-		),
-		fields = U.arr({
-			{
-				name = E.mobile .. " Mobile — Tap to Copy",
-				value = "`" .. command .. "`",
-				inline = false,
-			},
-			{
-				name = E.desktop .. " Desktop",
-				value = "```\n" .. command .. "\n```",
-				inline = false,
-			},
-			{
-				name = E.hive .. " Hive Stats",
-				value = string.format(
-					"🐝 %d bees · ⭐ %d gifted · 📈 Avg LVL %.1f",
-					hiveData.totalBees or 0,
-					hiveData.giftedCount or 0,
-					hiveData.avgLevel or 0
-				),
-				inline = false,
-			},
-			{
-				name = E.fail .. " Requirement",
-				value = string.format("`%.0f%%` at LVL %d+ — needed `%.0f%%`", pct, m.minimumLevel or 17, reqPct),
-				inline = false,
-			},
-		}),
+		description = desc,
+		fields = U.arr(fields),
 	}
 
 	local content = nil
@@ -231,12 +275,13 @@ function Webhook.SendStartNotification()
 			{
 				name = E.config .. " Settings",
 				value = string.format(
-					"```\nMin Level    : LVL %d\nRequired     : %.0f%%\nInterval     : %ds\nGrace Period : %ds\nCommand      : %s\nDry Run      : %s\nWhitelisted  : %d players\n```",
+					"```\nMin Level    : LVL %d\nRequired     : %.0f%%\nInterval     : %ds\nGrace Period : %ds\nCommand      : %s\nBan Rejoin   : %s\nDry Run      : %s\nWhitelisted  : %d players\n```",
 					m.minimumLevel or 17,
 					(m.requiredPercent or 0.80) * 100,
 					m.checkInterval or 30,
 					m.gracePeriod or 20,
 					m.useKick and "/kick" or "/ban",
+					m.banOnRejoin and "Yes" or "No",
 					m.dryRun and "Yes" or "No",
 					#(m.whitelist or {})
 				),
@@ -285,11 +330,15 @@ function Webhook.SendScanTimeoutNotification(playerName, elapsedSeconds)
 	return Webhook.Send(embed)
 end
 
-function Webhook.SendKickConfirmedNotification(playerName, elapsedSeconds)
+function Webhook.SendKickConfirmedNotification(playerName, elapsedSeconds, wasBan)
+	local title = wasBan and (E.ban .. "  Scan Timeout — Player Banned") or (E.timeout .. "  Scan Timeout — Player Kicked")
+	local desc = wasBan
+		and string.format("**%s** was banned after repeated scan timeouts and has left the server.", playerName)
+		or string.format("**%s** was kicked and has left the server.", playerName)
 	local embed = {
-		title = E.timeout .. "  Scan Timeout — Player Kicked",
-		color = Webhook.COLORS.ORANGE,
-		description = string.format("**%s** was kicked and has left the server.", playerName),
+		title = title,
+		color = wasBan and Webhook.COLORS.RED or Webhook.COLORS.ORANGE,
+		description = desc,
 		fields = U.arr({
 			{
 				name = "Reason",

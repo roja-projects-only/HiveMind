@@ -19,6 +19,7 @@ local function defaultMonitor()
 		autoStart = false,
 		dryRun = false,
 		useKick = true,
+		banOnRejoin = true,
 		minimumLevel = 17,
 		requiredPercent = 0.80,
 		minBeesRequired = 45,
@@ -106,6 +107,11 @@ function G.ApplyMonitorTable(tbl)
 	v, has = pick(tbl, "useKick", "USE_KICK")
 	if has and type(v) == "boolean" then
 		m.useKick = v
+	end
+
+	v, has = pick(tbl, "banOnRejoin", "BAN_ON_REJOIN")
+	if has and type(v) == "boolean" then
+		m.banOnRejoin = v
 	end
 
 	v, has = pick(tbl, "webhookEnabled", "WEBHOOK_ENABLED")
@@ -248,6 +254,7 @@ function G.SaveConfig()
 			autoStart = m.autoStart == true,
 			dryRun = m.dryRun == true,
 			useKick = m.useKick == true,
+			banOnRejoin = m.banOnRejoin == true,
 			minimumLevel = m.minimumLevel,
 			requiredPercent = m.requiredPercent,
 			minBeesRequired = m.minBeesRequired,
