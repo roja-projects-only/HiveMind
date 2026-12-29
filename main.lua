@@ -1,6 +1,6 @@
--- HiveMind — Read-Only BSS Sync & StatMonitor Recorder (auto-built from src/)
+-- HiveMind — BSS Sync, StatMonitor Recorder & VIP Server Monitor (auto-built from src/)
 -- Loader: loadstring(game:HttpGet("https://raw.githubusercontent.com/roja-projects-only/HiveMind/main/main.lua"))()
--- 100% READ-ONLY · Universal Lua 5.1 / Delta / Roblox · Shared state in _G.BlueHiveSync
+-- Universal Lua 5.1 / Delta / Roblox · Shared state in _G.BlueHiveSync
 
 if _G.BlueHiveSync and type(_G.BlueHiveSync.Cleanup) == "function" then
 	pcall(_G.BlueHiveSync.Cleanup)
@@ -8,6 +8,9 @@ end
 if _G.__BssHiveSyncCleanup then
 	pcall(_G.__BssHiveSyncCleanup)
 	_G.__BssHiveSyncCleanup = nil
+end
+if _G.BSSMonitor and type(_G.BSSMonitor.cleanup) == "function" then
+	pcall(_G.BSSMonitor.cleanup)
 end
 
 _G.BlueHiveSync = { _mods = {}, _cache = {} }
@@ -38,6 +41,7 @@ _G.BlueHiveSync._mods["core/state"] = function()
 	local Http = game:GetService("HttpService")
 	local TS = game:GetService("TweenService")
 	local UIS = game:GetService("UserInputService")
+	local GuiService = game:GetService("GuiService")
 	local TextService = game:GetService("TextService")
 	local CoreGui = game:GetService("CoreGui")
 
@@ -101,6 +105,7 @@ _G.BlueHiveSync._mods["core/state"] = function()
 		Http = Http,
 		TS = TS,
 		UIS = UIS,
+		GuiService = GuiService,
 		TextService = TextService,
 		CoreGui = CoreGui,
 	}
@@ -123,8 +128,10 @@ _G.BlueHiveSync._mods["core/state"] = function()
 	}
 
 	G.Const = {
+		VERSION = "2.0.0",
 		DEFAULT_URL = "",
 		CFG_FILE = "bss_sync_config.json",
+		LEGACY_MONITOR_CFG = "BSS-Monitor/config.json",
 		BUF_FILE = "bss_telemetry_buf_" .. UID .. ".json",
 		SYNC_SEC = 3600,
 		SNAP_SEC = 14400,
@@ -157,6 +164,7 @@ _G.BlueHiveSync._mods["core/state"] = function()
 	}
 
 	G.UI = {}
+	G.Monitor = {}
 
 	G.Data = {
 		combo = {
@@ -477,8 +485,41 @@ _G.BlueHiveSync._mods["core/config"] = function()
 	-- core/config.lua — Persistent per-account config stored in bss_sync_config.json.
 	local G = _G.BlueHiveSync
 	local U = G.Util
+	local Env = G.Env
 	local UID = G.Account.UID
 	local CFG_FILE = G.Const.CFG_FILE
+
+	local VALID_LOG_LEVELS = {
+		DEBUG = true,
+		INFO = true,
+		WARN = true,
+		ERROR = true,
+		CRITICAL = true,
+		NONE = true,
+	}
+
+	local function defaultMonitor()
+		return {
+			autoStart = false,
+			dryRun = false,
+			useKick = true,
+			minimumLevel = 17,
+			requiredPercent = 0.80,
+			minBeesRequired = 45,
+			maxPlayers = 6,
+			checkInterval = 30,
+			gracePeriod = 20,
+			scanTimeout = 100,
+			banCooldown = 5,
+			whitelist = {},
+			webhookEnabled = true,
+			webhookUrl = "",
+			discordUserId = "",
+			mobileRenotifyInterval = 300,
+			mobileMode = "auto",
+			logLevel = "WARN",
+		}
+	end
 
 	local cfg = {
 		url = G.Const.DEFAULT_URL,
@@ -488,7 +529,172 @@ _G.BlueHiveSync._mods["core/config"] = function()
 		recordGraphs = true,
 		sendDiscord = true,
 		showMobileToggle = G.Env.isTouch,
+		monitor = defaultMonitor(),
+		_migratedLegacyMonitor = false,
 	}
+
+	local function clampInt(v, lo, hi, fallback)
+		local n = tonumber(v)
+		if not n or n ~= n then
+			return fallback
+		end
+		return math.floor(Env.clamp(math.floor(n + 0.5), lo, hi))
+	end
+
+	local function normalizeWhitelist(list)
+		local out = {}
+		local seen = {}
+		if type(list) == "table" then
+			for i = 1, #list do
+				local name = list[i]
+				if type(name) == "string" then
+					local trimmed = U.trim(name)
+					local low = string.lower(trimmed)
+					if trimmed ~= "" and not seen[low] then
+						seen[low] = true
+						out[#out + 1] = trimmed
+					end
+				end
+			end
+		end
+		return out
+	end
+
+	local function pick(tbl, camelKey, upperKey)
+		local v = tbl[camelKey]
+		if v ~= nil then
+			return v, true
+		end
+		if upperKey ~= nil and tbl[upperKey] ~= nil then
+			return tbl[upperKey], true
+		end
+		return nil, false
+	end
+
+	function G.ApplyMonitorTable(tbl)
+		if type(tbl) ~= "table" then
+			return
+		end
+		local m = cfg.monitor
+
+		local v, has = pick(tbl, "autoStart", "AUTO_START")
+		if has and type(v) == "boolean" then
+			m.autoStart = v
+		end
+
+		v, has = pick(tbl, "dryRun", "DRY_RUN")
+		if has and type(v) == "boolean" then
+			m.dryRun = v
+		end
+
+		v, has = pick(tbl, "useKick", "USE_KICK")
+		if has and type(v) == "boolean" then
+			m.useKick = v
+		end
+
+		v, has = pick(tbl, "webhookEnabled", "WEBHOOK_ENABLED")
+		if has and type(v) == "boolean" then
+			m.webhookEnabled = v
+		end
+
+		v, has = pick(tbl, "minimumLevel", "MINIMUM_LEVEL")
+		if has then
+			m.minimumLevel = clampInt(v, 1, 23, m.minimumLevel)
+		end
+
+		v, has = pick(tbl, "requiredPercent", "REQUIRED_PERCENT")
+		if has then
+			local n = tonumber(v)
+			if n and n == n then
+				if n > 1 and n <= 100 then
+					n = n / 100
+				end
+				m.requiredPercent = Env.clamp(n, 0, 1)
+			end
+		end
+
+		v, has = pick(tbl, "minBeesRequired", "MIN_BEES_REQUIRED")
+		if has then
+			m.minBeesRequired = clampInt(v, 1, 50, m.minBeesRequired)
+		end
+
+		v, has = pick(tbl, "maxPlayers", "MAX_PLAYERS")
+		if has then
+			m.maxPlayers = clampInt(v, 1, 6, m.maxPlayers)
+		end
+
+		v, has = pick(tbl, "checkInterval", "CHECK_INTERVAL")
+		if has then
+			m.checkInterval = clampInt(v, 1, 300, m.checkInterval)
+		end
+
+		v, has = pick(tbl, "gracePeriod", "GRACE_PERIOD")
+		if has then
+			m.gracePeriod = clampInt(v, 0, 120, m.gracePeriod)
+		end
+
+		v, has = pick(tbl, "scanTimeout", "SCAN_TIMEOUT")
+		if has then
+			m.scanTimeout = clampInt(v, 1, 300, m.scanTimeout)
+		end
+
+		v, has = pick(tbl, "banCooldown", "BAN_COOLDOWN")
+		if has then
+			m.banCooldown = clampInt(v, 1, 60, m.banCooldown)
+		end
+
+		v, has = pick(tbl, "mobileRenotifyInterval", "MOBILE_RENOTIFY_INTERVAL")
+		if has then
+			m.mobileRenotifyInterval = clampInt(v, 60, 3600, m.mobileRenotifyInterval)
+		end
+
+		v, has = pick(tbl, "whitelist", "WHITELIST")
+		if has and type(v) == "table" then
+			m.whitelist = normalizeWhitelist(v)
+		end
+
+		v, has = pick(tbl, "webhookUrl", "WEBHOOK_URL")
+		if has and type(v) == "string" then
+			m.webhookUrl = U.trim(v)
+		end
+
+		v, has = pick(tbl, "discordUserId", "DISCORD_USER_ID")
+		if has and type(v) == "string" then
+			m.discordUserId = U.trim(v)
+		end
+
+		v, has = pick(tbl, "mobileMode", "MOBILE_MODE")
+		if has then
+			if v == true or v == "mobile" then
+				m.mobileMode = "mobile"
+			elseif v == false or v == "desktop" then
+				m.mobileMode = "desktop"
+			elseif v == "auto" then
+				m.mobileMode = "auto"
+			end
+		end
+
+		v, has = pick(tbl, "logLevel", "LOG_LEVEL")
+		if has and type(v) == "string" then
+			local up = string.upper(U.trim(v))
+			if VALID_LOG_LEVELS[up] then
+				m.logLevel = up
+			end
+		end
+	end
+
+	-- Precedence:
+	-- 1) defaults
+	-- 2) _G.BSSMonitorConfig overrides
+	-- 3) saved bss_sync_config.json (persisted UI edits take precedence)
+	-- 4) one-time auto-migration from BSS-Monitor/config.json if no saved monitor block exists
+	local explicitAutoStart = false
+	if type(_G.BSSMonitorConfig) == "table" then
+		if _G.BSSMonitorConfig.AUTO_START == true or _G.BSSMonitorConfig.autoStart == true then
+			explicitAutoStart = true
+		end
+		G.ApplyMonitorTable(_G.BSSMonitorConfig)
+	end
 
 	local saved = U.readJson(CFG_FILE)
 	if saved then
@@ -513,6 +719,7 @@ _G.BlueHiveSync._mods["core/config"] = function()
 	G.Config = cfg
 
 	function G.SaveConfig()
+		local m = cfg.monitor
 		return U.writeJson(CFG_FILE, {
 			url = U.trim(cfg.url),
 			keys = cfg.keys,
@@ -521,7 +728,41 @@ _G.BlueHiveSync._mods["core/config"] = function()
 			recordGraphs = cfg.recordGraphs == true,
 			sendDiscord = cfg.sendDiscord == true,
 			showMobileToggle = cfg.showMobileToggle == true,
+			monitor = {
+				autoStart = m.autoStart == true,
+				dryRun = m.dryRun == true,
+				useKick = m.useKick == true,
+				minimumLevel = m.minimumLevel,
+				requiredPercent = m.requiredPercent,
+				minBeesRequired = m.minBeesRequired,
+				maxPlayers = m.maxPlayers,
+				checkInterval = m.checkInterval,
+				gracePeriod = m.gracePeriod,
+				scanTimeout = m.scanTimeout,
+				banCooldown = m.banCooldown,
+				whitelist = U.arr(m.whitelist),
+				webhookEnabled = m.webhookEnabled == true,
+				webhookUrl = U.trim(m.webhookUrl),
+				discordUserId = U.trim(m.discordUserId),
+				mobileRenotifyInterval = m.mobileRenotifyInterval,
+				mobileMode = m.mobileMode,
+				logLevel = m.logLevel,
+			},
 		})
+	end
+
+	if saved and type(saved.monitor) == "table" then
+		G.ApplyMonitorTable(saved.monitor)
+	else
+		local legacy = U.readJson(G.Const.LEGACY_MONITOR_CFG)
+		if type(legacy) == "table" then
+			G.ApplyMonitorTable(legacy)
+			if not explicitAutoStart then
+				cfg.monitor.autoStart = false
+			end
+			cfg._migratedLegacyMonitor = true
+			G.SaveConfig()
+		end
 	end
 
 	function G.GetKey()
@@ -530,6 +771,58 @@ _G.BlueHiveSync._mods["core/config"] = function()
 
 	function G.GetWebhook()
 		return U.trim((cfg.webhooks and cfg.webhooks[UID]) or "")
+	end
+
+	function G.IsWhitelisted(username)
+		if type(username) ~= "string" then
+			return false
+		end
+		local low = string.lower(U.trim(username))
+		if low == "" then
+			return false
+		end
+		local wl = cfg.monitor.whitelist or {}
+		for i = 1, #wl do
+			if string.lower(wl[i]) == low then
+				return true
+			end
+		end
+		return false
+	end
+
+	function G.AddToWhitelist(username)
+		local trimmed = U.trim(username)
+		if trimmed == "" or G.IsWhitelisted(trimmed) then
+			return false
+		end
+		local wl = cfg.monitor.whitelist
+		wl[#wl + 1] = trimmed
+		G.SaveConfig()
+		return true
+	end
+
+	function G.RemoveFromWhitelist(username)
+		local low = string.lower(U.trim(username))
+		if low == "" then
+			return false
+		end
+		local wl = cfg.monitor.whitelist
+		for i = 1, #wl do
+			if string.lower(wl[i]) == low then
+				table.remove(wl, i)
+				G.SaveConfig()
+				return true
+			end
+		end
+		return false
+	end
+
+	function G.IsMonitorWebhookConfigured()
+		local m = cfg.monitor
+		if m.webhookEnabled ~= true then
+			return false
+		end
+		return U.trim(m.webhookUrl) ~= ""
 	end
 
 	return cfg
@@ -1682,6 +1975,1791 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 	return N
 end
 
+-- >>> module: monitor/logger.lua
+_G.BlueHiveSync._mods["monitor/logger"] = function()
+	-- monitor/logger.lua — Centralized level-filtered Monitor logger with 100-entry ring buffer.
+	local G = _G.BlueHiveSync
+
+	local Logger = {}
+
+	Logger.LEVELS = {
+		DEBUG = 1,
+		INFO = 2,
+		WARN = 3,
+		ERROR = 4,
+		CRITICAL = 5,
+		NONE = 6,
+	}
+
+	local LEVEL_NAMES = {}
+	for name, num in pairs(Logger.LEVELS) do
+		LEVEL_NAMES[num] = name
+	end
+
+	local ACTION_LEVEL = {
+		Scan = 1,
+		Start = 2,
+		Stop = 2,
+		Info = 2,
+		Pass = 2,
+		Skip = 2,
+		PlayerJoin = 2,
+		PlayerLeave = 2,
+		Ban = 3,
+		BanVerified = 3,
+		Mobile = 3,
+		BanFailed = 4,
+		Error = 4,
+	}
+
+	Logger.ConsoleLevel = Logger.LEVELS.WARN
+	Logger.Buffer = {}
+	Logger.MaxBuffer = 100
+	Logger.Listeners = {}
+
+	function Logger.Init()
+		local m = G.Config and G.Config.monitor
+		if m and type(m.logLevel) == "string" then
+			local lvl = Logger.LEVELS[string.upper(m.logLevel)]
+			if lvl then
+				Logger.ConsoleLevel = lvl
+			end
+		end
+		return Logger
+	end
+
+	function Logger.SetLevel(levelNameOrNum)
+		if type(levelNameOrNum) == "string" then
+			local lvl = Logger.LEVELS[string.upper(levelNameOrNum)]
+			if lvl then
+				Logger.ConsoleLevel = lvl
+			end
+		elseif type(levelNameOrNum) == "number" then
+			Logger.ConsoleLevel = levelNameOrNum
+		end
+	end
+
+	function Logger.OnLog(callback)
+		if type(callback) == "function" then
+			Logger.Listeners[#Logger.Listeners + 1] = callback
+		end
+	end
+
+	function Logger.Log(actionType, message)
+		local level = ACTION_LEVEL[actionType] or Logger.LEVELS.INFO
+		local msg = tostring(message or "")
+
+		local entry = {
+			time = os.date("%H:%M:%S"),
+			type = tostring(actionType or "Info"),
+			level = level,
+			levelName = LEVEL_NAMES[level] or "INFO",
+			message = msg,
+		}
+
+		table.insert(Logger.Buffer, 1, entry)
+		while #Logger.Buffer > Logger.MaxBuffer do
+			table.remove(Logger.Buffer)
+		end
+
+		if level >= Logger.ConsoleLevel then
+			local prefix = "[HiveMind Monitor]"
+			if level >= Logger.LEVELS.ERROR then
+				warn(prefix, "✗", msg)
+			elseif level >= Logger.LEVELS.WARN then
+				warn(prefix, msg)
+			else
+				print(prefix, msg)
+			end
+		end
+
+		for i = 1, #Logger.Listeners do
+			pcall(Logger.Listeners[i], entry)
+		end
+	end
+
+	function Logger.Debug(message)
+		Logger.Log("Scan", message)
+	end
+
+	function Logger.Info(message)
+		Logger.Log("Info", message)
+	end
+
+	function Logger.Warn(message)
+		Logger.Log("Ban", message)
+	end
+
+	function Logger.Error(message)
+		Logger.Log("Error", message)
+	end
+
+	function Logger.GetAll()
+		return Logger.Buffer
+	end
+
+	function Logger.GetByLevel(minLevel)
+		if type(minLevel) == "string" then
+			minLevel = Logger.LEVELS[string.upper(minLevel)] or 1
+		end
+		local filtered = {}
+		for i = 1, #Logger.Buffer do
+			local entry = Logger.Buffer[i]
+			if entry.level >= minLevel then
+				filtered[#filtered + 1] = entry
+			end
+		end
+		return filtered
+	end
+
+	function Logger.GetRecent(count)
+		local n = math.min(count or 20, #Logger.Buffer)
+		local recent = {}
+		for i = 1, n do
+			recent[i] = Logger.Buffer[i]
+		end
+		return recent
+	end
+
+	function Logger.Clear()
+		Logger.Buffer = {}
+	end
+
+	G.Monitor.Logger = Logger
+	return Logger
+end
+
+-- >>> module: monitor/scanner.lua
+_G.BlueHiveSync._mods["monitor/scanner"] = function()
+	-- monitor/scanner.lua — Workspace honeycomb scanner for VIP Server Monitor.
+	local G = _G.BlueHiveSync
+
+	local Scanner = {}
+
+	Scanner.HIVE_SIZE_X = 5
+	Scanner.HIVE_SIZE_Y = 10
+	Scanner.MAX_SLOTS = 50
+
+	function Scanner.IsCellGifted(cell)
+		-- Method 1: Gifted BoolValue / marker child
+		local giftedVal = cell:FindFirstChild("Gifted")
+			or cell:FindFirstChild("IsGifted")
+			or cell:FindFirstChild("CellGifted")
+		if giftedVal then
+			if giftedVal:IsA("BoolValue") then
+				return giftedVal.Value
+			else
+				return true
+			end
+		end
+
+		-- Method 2: Backplate material (Neon / ForceField on gifted cells)
+		local backplate = cell:FindFirstChild("Backplate")
+		if backplate then
+			if backplate.Material == Enum.Material.Neon or backplate.Material == Enum.Material.ForceField then
+				return true
+			end
+		end
+
+		-- Method 3: ParticleEmitter sparkles
+		local descs = cell:GetDescendants()
+		for i = 1, #descs do
+			local desc = descs[i]
+			if desc:IsA("ParticleEmitter") then
+				local name = string.lower(desc.Name)
+				if string.find(name, "gifted", 1, true)
+					or string.find(name, "sparkle", 1, true)
+					or string.find(name, "star", 1, true)
+				then
+					return true
+				end
+			end
+		end
+
+		-- Method 4: Child part named Star / Gifted
+		local kids = cell:GetChildren()
+		for i = 1, #kids do
+			local lowerName = string.lower(kids[i].Name)
+			if string.find(lowerName, "star", 1, true) or string.find(lowerName, "gifted", 1, true) then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	function Scanner.ExtractLevelFromCell(cell)
+		-- Method 1: Known level value names directly on cell
+		local possibleNames = { "BeeLvl", "BeeLevel", "Level", "Lvl", "CellLevel" }
+		for i = 1, #possibleNames do
+			local val = cell:FindFirstChild(possibleNames[i])
+			if val then
+				if val:IsA("IntValue") or val:IsA("NumberValue") then
+					if val.Value and val.Value >= 1 then
+						return val.Value
+					end
+				elseif val:IsA("StringValue") then
+					local num = tonumber(val.Value)
+					if num and num >= 1 then
+						return num
+					end
+				end
+			end
+		end
+
+		-- Method 2: IntValue / NumberValue children with level-like names
+		local kids = cell:GetChildren()
+		for i = 1, #kids do
+			local child = kids[i]
+			if child:IsA("IntValue") or child:IsA("NumberValue") then
+				local val = child.Value
+				if val and val >= 1 and val <= 25 then
+					local lowerName = string.lower(child.Name)
+					if string.find(lowerName, "lvl", 1, true) or string.find(lowerName, "level", 1, true) then
+						return val
+					end
+				end
+			end
+		end
+
+		-- Method 3: TextLabel descendants containing numbers 1..25
+		local descs = cell:GetDescendants()
+		for i = 1, #descs do
+			local descendant = descs[i]
+			if descendant:IsA("TextLabel") then
+				local text = descendant.Text
+				if text then
+					local num = tonumber(text)
+					if num and num >= 1 and num <= 25 then
+						return num
+					end
+				end
+			end
+		end
+
+		-- Method 4: Backplate descendant TextLabels
+		local backplate = cell:FindFirstChild("Backplate")
+		if backplate then
+			local bpDescs = backplate:GetDescendants()
+			for i = 1, #bpDescs do
+				local child = bpDescs[i]
+				if child:IsA("TextLabel") and child.Text then
+					local num = tonumber(child.Text)
+					if num and num >= 1 and num <= 25 then
+						return num
+					end
+				end
+			end
+		end
+
+		return 1
+	end
+
+	function Scanner.ScanHoneycomb(honeycomb)
+		local playerRef = honeycomb:FindFirstChild("PlayerRef") or honeycomb:FindFirstChild("Owner")
+		local playerName = nil
+		local playerId = 0
+
+		if playerRef and playerRef:IsA("ObjectValue") and playerRef.Value then
+			if playerRef.Value:IsA("Player") then
+				playerName = playerRef.Value.Name
+				playerId = playerRef.Value.UserId
+			end
+		end
+
+		if not playerName then
+			return nil
+		end
+
+		local cellsFolder = honeycomb:FindFirstChild("Cells")
+		if not cellsFolder then
+			return nil
+		end
+
+		local hiveData = {
+			playerName = playerName,
+			playerId = playerId,
+			totalBees = 0,
+			unlockedSlots = 0,
+			bees = {},
+			levelSum = 0,
+			giftedCount = 0,
+			levelCounts = {},
+			grid = {},
+			avgLevel = 0,
+		}
+
+		for x = 1, Scanner.HIVE_SIZE_X do
+			hiveData.grid[x] = {}
+			for y = 1, Scanner.HIVE_SIZE_Y do
+				hiveData.grid[x][y] = nil
+			end
+		end
+
+		local cells = cellsFolder:GetChildren()
+		for i = 1, #cells do
+			local cell = cells[i]
+			local cxStr, cyStr = string.match(cell.Name, "C(%d+),(%d+)")
+			local cellX = tonumber(cxStr)
+			local cellY = tonumber(cyStr)
+
+			if not cellX then
+				local cellXVal = cell:FindFirstChild("CellX")
+				local cellYVal = cell:FindFirstChild("CellY")
+				if cellXVal and cellYVal then
+					cellX = cellXVal.Value
+					cellY = cellYVal.Value
+				end
+			end
+
+			local cellLocked = cell:FindFirstChild("CellLocked")
+			if cellLocked and not cellLocked.Value then
+				hiveData.unlockedSlots = hiveData.unlockedSlots + 1
+			end
+
+			local cellType = cell:FindFirstChild("CellType")
+			if cellType and cellType.Value and cellType.Value ~= "Empty" then
+				hiveData.totalBees = hiveData.totalBees + 1
+
+				local beeTypeName = string.gsub(cellType.Value, "Bee$", "")
+				local level = Scanner.ExtractLevelFromCell(cell)
+				local isGifted = Scanner.IsCellGifted(cell)
+
+				hiveData.levelCounts[level] = (hiveData.levelCounts[level] or 0) + 1
+				if isGifted then
+					hiveData.giftedCount = hiveData.giftedCount + 1
+				end
+				hiveData.levelSum = hiveData.levelSum + level
+
+				local beeInfo = {
+					type = beeTypeName,
+					cellType = cellType.Value,
+					level = level,
+					gifted = isGifted,
+					x = cellX,
+					y = cellY,
+				}
+
+				hiveData.bees[#hiveData.bees + 1] = beeInfo
+
+				if cellX and cellY
+					and cellX >= 1 and cellX <= Scanner.HIVE_SIZE_X
+					and cellY >= 1 and cellY <= Scanner.HIVE_SIZE_Y
+				then
+					hiveData.grid[cellX][cellY] = beeInfo
+				end
+			end
+		end
+
+		if hiveData.totalBees > 0 then
+			hiveData.avgLevel = hiveData.levelSum / hiveData.totalBees
+		end
+
+		return hiveData
+	end
+
+	function Scanner.ScanAllHives()
+		local results = {}
+		local honeycombs = workspace:FindFirstChild("Honeycombs")
+		if not honeycombs then
+			return results
+		end
+
+		local children = honeycombs:GetChildren()
+		for i = 1, #children do
+			local hiveData = Scanner.ScanHoneycomb(children[i])
+			if hiveData then
+				results[hiveData.playerName] = hiveData
+			end
+		end
+
+		return results
+	end
+
+	function Scanner.CheckRequirements(hiveData)
+		local m = G.Config.monitor
+		local minBees = m.minBeesRequired or 45
+		local minLevel = m.minimumLevel or 17
+		local reqPct = m.requiredPercent or 0.80
+
+		local result = {
+			passes = false,
+			reason = "",
+			beesAtLevel = 0,
+			percentAtLevel = 0,
+			details = {},
+		}
+
+		if hiveData.totalBees < minBees then
+			result.reason = string.format("Not enough bees (%d/%d required)", hiveData.totalBees, minBees)
+			result.passes = false
+			result.percentAtLevel = 0
+			result.details = {
+				totalBees = hiveData.totalBees,
+				beesAtLevel = 0,
+				percentAtLevel = 0,
+				avgLevel = hiveData.avgLevel,
+				giftedCount = hiveData.giftedCount,
+			}
+			return result
+		end
+
+		local beesAtOrAbove = 0
+		for level, count in pairs(hiveData.levelCounts) do
+			if level >= minLevel then
+				beesAtOrAbove = beesAtOrAbove + count
+			end
+		end
+
+		result.beesAtLevel = beesAtOrAbove
+		result.percentAtLevel = beesAtOrAbove / hiveData.totalBees
+
+		if result.percentAtLevel >= reqPct then
+			result.passes = true
+			result.reason = string.format(
+				"%.1f%% bees at LVL %d+ (%.1f%% required)",
+				result.percentAtLevel * 100,
+				minLevel,
+				reqPct * 100
+			)
+		else
+			result.passes = false
+			result.reason = string.format(
+				"Only %.1f%% bees at LVL %d+ (%.1f%% required)",
+				result.percentAtLevel * 100,
+				minLevel,
+				reqPct * 100
+			)
+		end
+
+		result.details = {
+			totalBees = hiveData.totalBees,
+			beesAtLevel = beesAtOrAbove,
+			percentAtLevel = result.percentAtLevel,
+			avgLevel = hiveData.avgLevel,
+			giftedCount = hiveData.giftedCount,
+		}
+
+		return result
+	end
+
+	G.Monitor.Scanner = Scanner
+	return Scanner
+end
+
+-- >>> module: monitor/chat.lua
+_G.BlueHiveSync._mods["monitor/chat"] = function()
+	-- monitor/chat.lua — 6-signal platform detector & serialized VirtualInputManager chat sender.
+	local G = _G.BlueHiveSync
+	local CoreGui = G.Services.CoreGui
+	local UIS = G.Services.UIS
+	local GuiService = G.Services.GuiService
+	local Env = G.Env
+
+	local Chat = {}
+
+	local commandQueue = {}
+	local isProcessingQueue = false
+	local QUEUE_DELAY = 1
+	local lastModCmdAt = 0
+
+	local function detectMobile()
+		-- Signal 1: Touch + no keyboard
+		local touch = UIS.TouchEnabled
+		local keyboard = UIS.KeyboardEnabled
+		if touch == true and keyboard == false then
+			return true
+		end
+		if touch == false then
+			return false
+		end
+
+		-- Signal 2: Console ten-foot interface
+		local isTenFoot = false
+		pcall(function()
+			isTenFoot = GuiService.IsTenFootInterface
+		end)
+		if isTenFoot then
+			return false
+		end
+
+		-- Signal 3: Viewport width heuristic
+		local viewportX = nil
+		pcall(function()
+			local cam = workspace.CurrentCamera
+			if cam then
+				viewportX = cam.ViewportSize.X
+			end
+		end)
+		if viewportX then
+			if viewportX < 800 then
+				return true
+			end
+			if viewportX > 1200 and keyboard ~= false then
+				return false
+			end
+		end
+
+		-- Signal 4: Mouse presence
+		if UIS.MouseEnabled == true and touch ~= true then
+			return false
+		end
+
+		-- Signal 5: Gyroscope (mobile devices)
+		local hasGyro = false
+		pcall(function()
+			hasGyro = UIS.GyroscopeEnabled
+		end)
+		if hasGyro == true then
+			return true
+		end
+
+		-- Signal 6: Gamepad-only console
+		if UIS.GamepadEnabled == true and touch ~= true then
+			return false
+		end
+
+		if touch == true then
+			return true
+		end
+		return false
+	end
+
+	local isMobileDetected = detectMobile()
+
+	Env.tDelay(1, function()
+		local recheck = detectMobile()
+		if recheck ~= isMobileDetected then
+			isMobileDetected = recheck
+			if G.Monitor and G.Monitor.Logger then
+				G.Monitor.Logger.Info("Platform re-detected: " .. (isMobileDetected and "Mobile" or "Desktop"))
+			end
+		end
+	end)
+
+	local function getChatInputBox()
+		local chatInput = nil
+		pcall(function()
+			local expChat = CoreGui:FindFirstChild("ExperienceChat")
+			if expChat then
+				local descs = expChat:GetDescendants()
+				for i = 1, #descs do
+					local desc = descs[i]
+					if desc:IsA("TextBox") and desc.Name == "TextBox" then
+						chatInput = desc
+						break
+					end
+				end
+			end
+		end)
+		return chatInput
+	end
+
+	local function sendViaVirtualInput(message)
+		local chatInput = getChatInputBox()
+		if not chatInput then
+			return false, "Chat input not found"
+		end
+
+		local okVim, VirtualInputManager = pcall(function()
+			return game:GetService("VirtualInputManager")
+		end)
+		if not okVim or not VirtualInputManager then
+			return false, "VirtualInputManager unavailable"
+		end
+
+		local success, err = pcall(function()
+			chatInput:CaptureFocus()
+			Env.tWait(0.2)
+			chatInput.Text = message
+			Env.tWait(0.2)
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+			Env.tWait(0.05)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+		end)
+
+		return success, err
+	end
+
+	local function processQueue()
+		if isProcessingQueue then
+			return
+		end
+		isProcessingQueue = true
+
+		while #commandQueue > 0 do
+			local item = table.remove(commandQueue, 1)
+			local success, err = sendViaVirtualInput(item.message)
+			if item.callback then
+				item.callback(success, err)
+			end
+			if #commandQueue > 0 then
+				Env.tWait(QUEUE_DELAY)
+			end
+		end
+
+		isProcessingQueue = false
+	end
+
+	local function copyToClipboard(message)
+		if type(setclipboard) ~= "function" then
+			return false, "setclipboard not available"
+		end
+		local success, err = pcall(function()
+			setclipboard(message)
+		end)
+		return success, err
+	end
+
+	local function prefillChatInput(message)
+		local chatInput = getChatInputBox()
+		if not chatInput then
+			return false, "Chat input not found"
+		end
+		local success, err = pcall(function()
+			chatInput:CaptureFocus()
+			Env.tWait(0.1)
+			chatInput.Text = message
+		end)
+		return success, err
+	end
+
+	local function waitModCooldown()
+		if lastModCmdAt > 0 then
+			local cooldown = (G.Config and G.Config.monitor and G.Config.monitor.banCooldown) or 5
+			local elapsed = os.clock() - lastModCmdAt
+			local waitLeft = cooldown - elapsed
+			if waitLeft > 0 then
+				Env.tWait(waitLeft)
+			end
+		end
+		lastModCmdAt = os.clock()
+	end
+
+	function Chat.SendMessage(message)
+		local result = { done = false, success = false, err = nil }
+
+		commandQueue[#commandQueue + 1] = {
+			message = tostring(message or ""),
+			callback = function(success, err)
+				result.success = success
+				result.err = err
+				result.done = true
+			end,
+		}
+
+		if not isProcessingQueue then
+			Env.tSpawn(processQueue)
+		end
+
+		while not result.done do
+			Env.tWait(0.1)
+		end
+
+		if result.success then
+			return true, "VirtualInputManager"
+		end
+		return false, "Send failed: " .. tostring(result.err)
+	end
+
+	function Chat.SendKickCommand(username)
+		waitModCooldown()
+		return Chat.SendMessage("/kick " .. tostring(username or ""))
+	end
+
+	function Chat.SendBanCommand(username)
+		waitModCooldown()
+		return Chat.SendMessage("/ban " .. tostring(username or ""))
+	end
+
+	function Chat.CopyKickCommand(username)
+		return copyToClipboard("/kick " .. tostring(username or ""))
+	end
+
+	function Chat.CopyBanCommand(username)
+		return copyToClipboard("/ban " .. tostring(username or ""))
+	end
+
+	function Chat.PrefillKickCommand(username)
+		return prefillChatInput("/kick " .. tostring(username or ""))
+	end
+
+	function Chat.SendTestMessage()
+		return Chat.SendMessage("HiveMind Monitor: Chat test!")
+	end
+
+	function Chat.IsAvailable()
+		if getChatInputBox() then
+			return true, "CoreGui.ExperienceChat"
+		end
+		return false, "Chat input not found"
+	end
+
+	function Chat.IsMobile()
+		local mode = G.Config and G.Config.monitor and G.Config.monitor.mobileMode or "auto"
+		if mode == "mobile" then
+			return true
+		elseif mode == "desktop" then
+			return false
+		end
+		return isMobileDetected
+	end
+
+	function Chat.GetPlatform()
+		return Chat.IsMobile() and "Mobile" or "Desktop"
+	end
+
+	G.Monitor.Chat = Chat
+	return Chat
+end
+
+-- >>> module: monitor/webhook.lua
+_G.BlueHiveSync._mods["monitor/webhook"] = function()
+	-- monitor/webhook.lua — Dedicated Discord webhook HTTP sender & embeds for VIP Server Monitor.
+	local G = _G.BlueHiveSync
+	local Env = G.Env
+	local U = G.Util
+
+	local Webhook = {}
+
+	Webhook.COLORS = {
+		RED = 0xED4245,
+		GREEN = 0x57F287,
+		YELLOW = 0xFEE75C,
+		ORANGE = 0xE67E22,
+		BLUE = 0x5865F2,
+		GOLD = 0xF1C40F,
+		DARK = 0x2F3136,
+	}
+
+	local E = {
+		alert = "<:bss_alert:1474707497813282868>",
+		ban = "<:bss_ban:1474707504205402152>",
+		banfail = "<:bss_banfail:1474707512648400977>",
+		banok = "<:bss_banok:1474707521804701778>",
+		bee = "<:bss_bee:1474707526632083668>",
+		config = "<:bss_config:1474707530604351590>",
+		desktop = "<:bss_desktop:1474707539391156345>",
+		dryrun = "<:bss_dryrun:1474707541853212722>",
+		fail = "<:bss_fail:1474707458537689109>",
+		gifted = "<:bss_gifted:1474707461943595150>",
+		hive = "<:bss_hive:1474707464418099323>",
+		join = "<:bss_join:1474707467412967454>",
+		leave = "<:bss_leave:1474707469908316200>",
+		level = "<:bss_level:1474707473112895488>",
+		mobile = "<:bss_mobile:1474707476476723292>",
+		pass = "<:bss_pass:1474707478594977832>",
+		players = "<:bss_players:1474707480452927691>",
+		start = "<:bss_start:1474707483514765392>",
+		stop = "<:bss_stop:1474707492692037652>",
+		timeout = "<:bss_timeout:1474707495040712755>",
+	}
+
+	local function formatPlaytime(seconds)
+		if not seconds then
+			return "—"
+		end
+		local h = math.floor(seconds / 3600)
+		local m = math.floor((seconds % 3600) / 60)
+		local s = seconds % 60
+		if h > 0 then
+			return string.format("%dh %dm %ds", h, m, s)
+		elseif m > 0 then
+			return string.format("%dm %ds", m, s)
+		else
+			return string.format("%ds", s)
+		end
+	end
+
+	function Webhook.Send(embeds, content)
+		if not G.IsMonitorWebhookConfigured() then
+			return false, "Monitor webhook disabled or URL not set"
+		end
+		if not Env.httpReq then
+			return false, "Executor lacks request() API"
+		end
+
+		local url = U.trim(G.Config.monitor.webhookUrl)
+		local list = embeds
+		if type(embeds) == "table" and (embeds.title or embeds.description) then
+			list = { embeds }
+		end
+
+		local version = (G.Const and G.Const.VERSION) or "2.0.0"
+		for i = 1, #list do
+			local embed = list[i]
+			embed.timestamp = embed.timestamp or os.date("!%Y-%m-%dT%H:%M:%SZ")
+			if not embed.footer then
+				embed.footer = { text = "HiveMind Monitor v" .. version .. " 🐝" }
+			end
+		end
+
+		local data = { embeds = U.arr(list) }
+		if type(content) == "string" and content ~= "" then
+			data.content = content
+		end
+
+		local ok, res = pcall(Env.httpReq, {
+			Url = url,
+			Method = "POST",
+			Headers = { ["Content-Type"] = "application/json" },
+			Body = U.enc(data),
+		})
+
+		if not ok then
+			return false, tostring(res)
+		end
+		if type(res) == "table" then
+			local code = tonumber(res.StatusCode or res.statusCode or res.Status or 0) or 0
+			if code >= 400 then
+				return false, "HTTP " .. tostring(code)
+			end
+		end
+		return true, "Webhook sent"
+	end
+
+	function Webhook.SendPlayerJoinNotification(playerName, playerCount, maxPlayers)
+		local embed = {
+			title = E.join .. "  Player Joined",
+			color = Webhook.COLORS.BLUE,
+			description = string.format("**%s** joined the server.", playerName),
+			fields = U.arr({
+				{
+					name = E.players .. " Players",
+					value = string.format("`%d / %d`", playerCount, maxPlayers),
+					inline = true,
+				},
+			}),
+		}
+		return Webhook.Send(embed)
+	end
+
+	function Webhook.SendPlayerLeaveNotification(playerName, playerCount, maxPlayers, playtimeSeconds)
+		local embed = {
+			title = E.leave .. "  Player Left",
+			color = Webhook.COLORS.DARK,
+			description = string.format("**%s** left the server.", playerName),
+			fields = U.arr({
+				{
+					name = E.players .. " Players",
+					value = string.format("`%d / %d`", playerCount, maxPlayers),
+					inline = true,
+				},
+				{
+					name = "⏱️ Playtime",
+					value = "`" .. formatPlaytime(playtimeSeconds) .. "`",
+					inline = true,
+				},
+			}),
+		}
+		return Webhook.Send(embed)
+	end
+
+	function Webhook.SendBanNotification(playerName, hiveData, checkResult)
+		local m = G.Config.monitor
+		local pct = (checkResult and checkResult.percentAtLevel or 0) * 100
+		local reqPct = (m.requiredPercent or 0.80) * 100
+
+		local embed = {
+			title = m.dryRun and (E.dryrun .. "  DRY RUN — Would Ban") or (E.ban .. "  Player Banned"),
+			color = m.dryRun and Webhook.COLORS.YELLOW or Webhook.COLORS.RED,
+			description = m.dryRun
+				and string.format(">>> **%s** would be banned — DRY RUN active, no action taken.", playerName)
+				or string.format(">>> **%s** was removed for not meeting requirements.", playerName),
+			fields = U.arr({
+				{
+					name = E.hive .. " Hive Stats",
+					value = string.format(
+						"```\n🐝 Bees: %d   ⭐ Gifted: %d\n📈 Avg Level: %.1f\n```",
+						hiveData.totalBees or 0,
+						hiveData.giftedCount or 0,
+						hiveData.avgLevel or 0
+					),
+					inline = false,
+				},
+				{
+					name = E.fail .. " Requirement",
+					value = string.format("`%.0f%%` at LVL %d+ — needed `%.0f%%`", pct, m.minimumLevel or 17, reqPct),
+					inline = false,
+				},
+			}),
+		}
+		return Webhook.Send(embed)
+	end
+
+	function Webhook.SendMobileBanNotification(playerName, hiveData, checkResult)
+		local m = G.Config.monitor
+		local pct = (checkResult and checkResult.percentAtLevel or 0) * 100
+		local reqPct = (m.requiredPercent or 0.80) * 100
+		local command = (m.useKick and "/kick " or "/ban ") .. playerName
+
+		local embed = {
+			title = m.dryRun and (E.dryrun .. "  DRY RUN — Would Need Manual Action") or (E.alert .. "  Action Required — Remove Player"),
+			color = m.dryRun and Webhook.COLORS.YELLOW or Webhook.COLORS.RED,
+			description = string.format(
+				">>> Auto-removal failed for **%s**. Use the command below to remove manually.",
+				playerName
+			),
+			fields = U.arr({
+				{
+					name = E.mobile .. " Mobile — Tap to Copy",
+					value = "`" .. command .. "`",
+					inline = false,
+				},
+				{
+					name = E.desktop .. " Desktop",
+					value = "```\n" .. command .. "\n```",
+					inline = false,
+				},
+				{
+					name = E.hive .. " Hive Stats",
+					value = string.format(
+						"🐝 %d bees · ⭐ %d gifted · 📈 Avg LVL %.1f",
+						hiveData.totalBees or 0,
+						hiveData.giftedCount or 0,
+						hiveData.avgLevel or 0
+					),
+					inline = false,
+				},
+				{
+					name = E.fail .. " Requirement",
+					value = string.format("`%.0f%%` at LVL %d+ — needed `%.0f%%`", pct, m.minimumLevel or 17, reqPct),
+					inline = false,
+				},
+			}),
+		}
+
+		local content = nil
+		local uid = U.trim(m.discordUserId)
+		if uid ~= "" then
+			content = "<@" .. uid .. ">"
+		end
+
+		return Webhook.Send(embed, content)
+	end
+
+	function Webhook.SendStartNotification()
+		local m = G.Config.monitor
+		local embed = {
+			title = E.start .. "  Monitor Started",
+			color = Webhook.COLORS.GREEN,
+			description = "HiveMind Monitor is now watching this server.",
+			fields = U.arr({
+				{
+					name = E.config .. " Settings",
+					value = string.format(
+						"```\nMin Level    : LVL %d\nRequired     : %.0f%%\nInterval     : %ds\nGrace Period : %ds\nCommand      : %s\nDry Run      : %s\nWhitelisted  : %d players\n```",
+						m.minimumLevel or 17,
+						(m.requiredPercent or 0.80) * 100,
+						m.checkInterval or 30,
+						m.gracePeriod or 20,
+						m.useKick and "/kick" or "/ban",
+						m.dryRun and "Yes" or "No",
+						#(m.whitelist or {})
+					),
+					inline = false,
+				},
+			}),
+		}
+		return Webhook.Send(embed)
+	end
+
+	function Webhook.SendStopNotification()
+		local embed = {
+			title = E.stop .. "  Monitor Stopped",
+			color = Webhook.COLORS.RED,
+			description = "Server monitoring has been stopped.",
+		}
+		return Webhook.Send(embed)
+	end
+
+	function Webhook.SendPlayerPassedNotification(playerName, hiveData, checkResult)
+		local m = G.Config.monitor
+		local embed = {
+			title = E.pass .. "  Player OK",
+			color = Webhook.COLORS.GREEN,
+			description = string.format(
+				"**%s** meets hive requirements.\n`%.0f%%` at LVL %d+ · `Avg LVL %.1f`",
+				playerName,
+				(checkResult and checkResult.percentAtLevel or 0) * 100,
+				m.minimumLevel or 17,
+				hiveData.avgLevel or 0
+			),
+		}
+		return Webhook.Send(embed)
+	end
+
+	function Webhook.SendScanTimeoutNotification(playerName, elapsedSeconds)
+		local embed = {
+			title = E.timeout .. "  Scan Timeout — Player Kicked",
+			color = Webhook.COLORS.ORANGE,
+			description = string.format(
+				"**%s** was kicked for having no hive data after %d seconds.",
+				playerName,
+				elapsedSeconds or 0
+			),
+		}
+		return Webhook.Send(embed)
+	end
+
+	function Webhook.SendKickConfirmedNotification(playerName, elapsedSeconds)
+		local embed = {
+			title = E.timeout .. "  Scan Timeout — Player Kicked",
+			color = Webhook.COLORS.ORANGE,
+			description = string.format("**%s** was kicked and has left the server.", playerName),
+			fields = U.arr({
+				{
+					name = "Reason",
+					value = "`No hive data detected`",
+					inline = true,
+				},
+				{
+					name = "Missing For",
+					value = elapsedSeconds and string.format("`%ds`", elapsedSeconds) or "`unknown`",
+					inline = true,
+				},
+			}),
+		}
+		return Webhook.Send(embed)
+	end
+
+	function Webhook.SendBanFailedNotification(playerName, reason, attempts)
+		local count = attempts or 1
+		local embed = {
+			title = E.banfail .. "  Ban Failed",
+			color = Webhook.COLORS.ORANGE,
+			description = string.format(
+				">>> Could not remove **%s** after **%d** attempt%s.\nPlayer is still in the server.",
+				playerName,
+				count,
+				count > 1 and "s" or ""
+			),
+			fields = U.arr({
+				{
+					name = "Reason",
+					value = "`" .. tostring(reason or "Unknown") .. "`",
+					inline = true,
+				},
+				{
+					name = "Attempts",
+					value = "`" .. tostring(count) .. "`",
+					inline = true,
+				},
+			}),
+		}
+		return Webhook.Send(embed)
+	end
+
+	function Webhook.SendBanVerifiedNotification(playerName, reason, attempts)
+		local embed = {
+			title = E.banok .. "  Ban Confirmed",
+			color = Webhook.COLORS.GREEN,
+			description = string.format("**%s** has left the server.", playerName),
+			fields = U.arr({
+				{
+					name = "Reason",
+					value = "`" .. tostring(reason or "Unknown") .. "`",
+					inline = true,
+				},
+				{
+					name = "Attempts",
+					value = "`" .. tostring(attempts or 1) .. "`",
+					inline = true,
+				},
+			}),
+		}
+		return Webhook.Send(embed)
+	end
+
+	function Webhook.SendTestNotification()
+		local embed = {
+			title = "🧪 Monitor Webhook Test",
+			color = Webhook.COLORS.GREEN,
+			description = "HiveMind VIP Server Monitor webhook delivery is working!",
+		}
+		return Webhook.Send(embed)
+	end
+
+	G.Monitor.Webhook = Webhook
+	return Webhook
+end
+
+-- >>> module: monitor/engine.lua
+_G.BlueHiveSync._mods["monitor/engine"] = function()
+	-- monitor/engine.lua — Unified VIP Server Monitor state, ban verification, scan loop, and player events.
+	local G = _G.BlueHiveSync
+	local Players = G.Services.Players
+	local LP = G.Account.LP
+	local Env = G.Env
+	local U = G.Util
+
+	local State = {
+		IsRunning = false,
+		PlayerJoinTimes = {},
+		BannedPlayers = {},
+		KickedTimeouts = {},
+		CheckedPlayers = {},
+		LastScanResults = {},
+		PendingBans = {},
+		NoHiveDataSince = {},
+	}
+
+	local Engine = {}
+
+	local function mcfg()
+		return G.Config.monitor
+	end
+
+	local function Logger()
+		return G.Monitor.Logger
+	end
+
+	local function Scanner()
+		return G.Monitor.Scanner
+	end
+
+	local function Chat()
+		return G.Monitor.Chat
+	end
+
+	local function Webhook()
+		return G.Monitor.Webhook
+	end
+
+	local function log(actionType, msg)
+		local L = Logger()
+		if L then
+			L.Log(actionType, msg)
+		end
+	end
+
+	local function notifyUI()
+		if G.UI and type(G.UI.UpdateMonitor) == "function" then
+			pcall(G.UI.UpdateMonitor)
+		end
+	end
+
+	function State.Log(actionType, msg)
+		log(actionType, msg)
+	end
+
+	function State.GetActionLog()
+		local L = Logger()
+		return L and L.Buffer or {}
+	end
+
+	function State.IsPlayerInServer(playerName)
+		local list = Players:GetPlayers()
+		for i = 1, #list do
+			if list[i].Name == playerName then
+				return true
+			end
+		end
+		return false
+	end
+
+	function Engine.ScanOnly()
+		local scan = Scanner()
+		if not scan then
+			return {}
+		end
+		State.LastScanResults = scan.ScanAllHives()
+		notifyUI()
+		return State.LastScanResults
+	end
+
+	function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeout, manualOverride)
+		maxRetries = maxRetries or 3
+		timeout = timeout or 10
+
+		if not State.IsPlayerInServer(playerName) then
+			log("Ban", playerName .. " is not in server (already left or doesn't exist)")
+			return true, "Not in server"
+		end
+
+		local m = mcfg()
+		local chat = Chat()
+		local hook = Webhook()
+		local isMobile = chat.IsMobile()
+		local initialTimeout = isMobile and 3 or timeout
+
+		State.PendingBans[playerName] = {
+			startTime = os.clock(),
+			reason = reason,
+			attempts = 0,
+			verified = false,
+		}
+
+		for attempt = 1, maxRetries do
+			if (not manualOverride and not State.IsRunning) or not G.State.alive then
+				State.PendingBans[playerName] = nil
+				return false, "Monitor stopped"
+			end
+
+			State.PendingBans[playerName].attempts = attempt
+
+			local success, method
+			if m.useKick then
+				success, method = chat.SendKickCommand(playerName)
+			else
+				success, method = chat.SendBanCommand(playerName)
+			end
+
+			local cmdType = m.useKick and "Kick" or "Ban"
+			if success then
+				log("Ban", string.format("%s command sent for %s (attempt %d/%d) via %s", cmdType, playerName, attempt, maxRetries, tostring(method)))
+			else
+				log("Error", "Failed to send " .. string.lower(cmdType) .. " command: " .. tostring(method))
+				if isMobile and attempt == 1 then
+					break
+				end
+			end
+
+			local waitTimeout = (attempt == 1 and isMobile) and initialTimeout or timeout
+			local waitStart = os.clock()
+			while (os.clock() - waitStart) < waitTimeout do
+				if State.PendingBans[playerName] and State.PendingBans[playerName].verified then
+					State.BannedPlayers[playerName] = {
+						time = os.time(),
+						reason = reason,
+						verified = true,
+						attempts = attempt,
+					}
+					State.PendingBans[playerName] = nil
+					return true, "Verified (player left)"
+				end
+
+				if not State.IsPlayerInServer(playerName) then
+					State.BannedPlayers[playerName] = {
+						time = os.time(),
+						reason = reason,
+						verified = true,
+						attempts = attempt,
+					}
+					State.PendingBans[playerName] = nil
+					log("BanVerified", playerName .. " is no longer in server (confirmed)")
+					return true, "Verified (not in server)"
+				end
+
+				Env.tWait(0.5)
+			end
+
+			if isMobile then
+				break
+			end
+
+			if attempt < maxRetries then
+				log("BanFailed", string.format("%s still in server after attempt %d, retrying...", playerName, attempt))
+			end
+		end
+
+		-- Mobile fallback: notify via dedicated Monitor webhook with @mention + tap-to-copy command
+		if isMobile then
+			local webhookOk = G.IsMonitorWebhookConfigured() and hook ~= nil
+			if webhookOk then
+				log("Mobile", "VIM removal did not work for " .. playerName .. ", sending webhook alert")
+			else
+				log("Mobile", "VIM removal did not work for " .. playerName .. " (webhook not configured)")
+			end
+
+			State.BannedPlayers[playerName] = {
+				time = os.time(),
+				reason = reason,
+				mobileMode = true,
+				webhookNotified = webhookOk,
+				lastNotifyTime = webhookOk and os.time() or nil,
+			}
+			State.PendingBans[playerName] = nil
+
+			if webhookOk then
+				local hiveData = State.LastScanResults[playerName] or { totalBees = 0, giftedCount = 0, avgLevel = 0 }
+				local checkResult = Scanner().CheckRequirements(hiveData)
+				Env.tSpawn(function()
+					hook.SendMobileBanNotification(playerName, hiveData, checkResult)
+				end)
+			end
+
+			return false, webhookOk and "Mobile fallback (webhook notified)" or "Mobile fallback (webhook not configured)"
+		end
+
+		-- Desktop: all retries exhausted
+		log("BanFailed", string.format("Failed to remove %s after %d attempts — player still in server!", playerName, maxRetries))
+		State.BannedPlayers[playerName] = {
+			time = os.time(),
+			reason = reason,
+			verified = false,
+			attempts = maxRetries,
+			failed = true,
+		}
+		State.PendingBans[playerName] = nil
+
+		if hook and G.IsMonitorWebhookConfigured() then
+			Env.tSpawn(function()
+				hook.SendBanFailedNotification(playerName, reason, maxRetries)
+			end)
+		end
+
+		return false, "Player still in server after " .. maxRetries .. " attempts"
+	end
+
+	function Engine.CheckPlayer(playerName, hiveData)
+		local m = mcfg()
+		local hook = Webhook()
+
+		if G.IsWhitelisted(playerName) then
+			log("Skip", playerName .. " is whitelisted")
+			State.CheckedPlayers[playerName] = { passed = true, reason = "Whitelisted" }
+			return true, "Whitelisted"
+		end
+
+		if State.BannedPlayers[playerName] then
+			return false, "Already banned"
+		end
+		if State.KickedTimeouts[playerName] then
+			return false, "Already kicked (scan timeout)"
+		end
+		if State.PendingBans[playerName] then
+			return false, "Ban already in progress"
+		end
+
+		local joinTime = State.PlayerJoinTimes[playerName]
+		if joinTime then
+			local elapsed = os.clock() - joinTime
+			if elapsed < (m.gracePeriod or 20) then
+				local remaining = math.ceil((m.gracePeriod or 20) - elapsed)
+				log("Skip", playerName .. " in grace period (" .. remaining .. "s remaining)")
+				return true, "Grace period"
+			end
+		end
+
+		local checkResult = Scanner().CheckRequirements(hiveData)
+		if checkResult.passes then
+			log("Pass", playerName .. ": " .. checkResult.reason)
+			State.CheckedPlayers[playerName] = {
+				passed = true,
+				reason = checkResult.reason,
+				details = checkResult.details,
+			}
+			return true, checkResult.reason
+		end
+
+		log("Ban", playerName .. ": " .. checkResult.reason)
+
+		if not m.dryRun then
+			State.BannedPlayers[playerName] = {
+				time = os.time(),
+				reason = checkResult.reason,
+				pending = true,
+				verified = false,
+			}
+
+			local hiveDataRef = hiveData
+			local checkResultRef = checkResult
+
+			Env.tSpawn(function()
+				local success, verifyResult = Engine.ExecuteBanWithVerification(playerName, checkResultRef.reason, 3, 10)
+				if success then
+					log("BanVerified", playerName .. ": " .. verifyResult)
+					if State.BannedPlayers[playerName] and State.BannedPlayers[playerName].pending then
+						State.BannedPlayers[playerName].pending = nil
+						State.BannedPlayers[playerName].verified = true
+					end
+					if hook and G.IsMonitorWebhookConfigured() then
+						hook.SendBanNotification(playerName, hiveDataRef, checkResultRef)
+					end
+				else
+					log("BanFailed", playerName .. ": " .. verifyResult)
+				end
+				notifyUI()
+			end)
+		else
+			local cmd = m.useKick and "/kick" or "/ban"
+			log("Ban", "[DRY RUN] Would send: " .. cmd .. " " .. playerName)
+			State.BannedPlayers[playerName] = {
+				time = os.time(),
+				reason = checkResult.reason,
+				details = checkResult.details,
+				dryRun = true,
+			}
+		end
+
+		return false, checkResult.reason
+	end
+
+	function Engine.ManualBan(playerName)
+		local target = U.trim(playerName)
+		if target == "" then
+			return false, "Enter a username first"
+		end
+		if string.lower(target) == string.lower(LP.Name) then
+			return false, "Cannot target yourself"
+		end
+		if G.IsWhitelisted(target) then
+			log("Error", "Cannot ban whitelisted player: " .. target)
+			return false, "Player is whitelisted"
+		end
+
+		local m = mcfg()
+		log("Ban", "Manual removal initiated: " .. target)
+
+		if not m.dryRun then
+			State.BannedPlayers[target] = {
+				time = os.time(),
+				reason = "Manual action",
+				pending = true,
+				verified = false,
+			}
+			notifyUI()
+
+			Env.tSpawn(function()
+				local success, verifyResult = Engine.ExecuteBanWithVerification(target, "Manual action", 3, 10, true)
+				if success then
+					log("BanVerified", "Manual removal succeeded: " .. target .. " - " .. verifyResult)
+				else
+					log("BanFailed", "Manual removal failed: " .. target .. " - " .. verifyResult)
+				end
+				notifyUI()
+			end)
+			return true, (m.useKick and "Kick" or "Ban") .. " initiated (verifying...)"
+		else
+			local cmd = m.useKick and "/kick" or "/ban"
+			log("Ban", "[DRY RUN] Would send: " .. cmd .. " " .. target)
+			State.BannedPlayers[target] = {
+				time = os.time(),
+				reason = "Manual action",
+				dryRun = true,
+			}
+			notifyUI()
+			return true, "DRY RUN"
+		end
+	end
+
+	function Engine.RunCycle()
+		local m = mcfg()
+		local hook = Webhook()
+		local scan = Scanner()
+
+		State.LastScanResults = scan.ScanAllHives()
+
+		local checkedCount = 0
+		local passedCount = 0
+		local failedCount = 0
+
+		for playerName, hiveData in pairs(State.LastScanResults) do
+			if playerName ~= LP.Name then
+				checkedCount = checkedCount + 1
+				local passed = Engine.CheckPlayer(playerName, hiveData)
+				if passed then
+					passedCount = passedCount + 1
+				else
+					failedCount = failedCount + 1
+				end
+			end
+		end
+
+		-- Mobile ban re-verification & periodic re-notify
+		for playerName, banData in pairs(State.BannedPlayers) do
+			if banData.mobileMode and not banData.verified then
+				if not State.IsPlayerInServer(playerName) then
+					banData.verified = true
+					log("BanVerified", playerName .. " has left the server")
+					if hook and G.IsMonitorWebhookConfigured() then
+						Env.tSpawn(function()
+							hook.SendBanVerifiedNotification(playerName, "Player left server", 0)
+						end)
+					end
+				elseif banData.webhookNotified and G.IsMonitorWebhookConfigured() then
+					local elapsed = os.time() - (banData.lastNotifyTime or banData.time or os.time())
+					local renotify = m.mobileRenotifyInterval or 300
+					if elapsed >= renotify then
+						local hiveData = State.LastScanResults[playerName]
+						if hiveData then
+							local checkResult = scan.CheckRequirements(hiveData)
+							banData.lastNotifyTime = os.time()
+							Env.tSpawn(function()
+								hook.SendMobileBanNotification(playerName, hiveData, checkResult)
+							end)
+							log("Mobile", "Re-sent webhook alert for " .. playerName .. " (still in server)")
+						end
+					end
+				end
+			end
+		end
+
+		-- Scan timeout: kick players with no hive data after gracePeriod + scanTimeout
+		local scanTimeout = m.scanTimeout or 100
+		local grace = m.gracePeriod or 20
+		local players = Players:GetPlayers()
+		for i = 1, #players do
+			local player = players[i]
+			if player ~= LP then
+				local playerName = player.Name
+				if not G.IsWhitelisted(playerName)
+					and not State.BannedPlayers[playerName]
+					and not State.KickedTimeouts[playerName]
+				then
+					local joinTime = State.PlayerJoinTimes[playerName]
+					if joinTime and (os.clock() - joinTime) > grace then
+						if not State.LastScanResults[playerName] then
+							if not State.NoHiveDataSince[playerName] then
+								State.NoHiveDataSince[playerName] = os.clock()
+							end
+							local missingFor = math.floor(os.clock() - State.NoHiveDataSince[playerName])
+							if missingFor >= scanTimeout then
+								log("Ban", string.format("%s: no hive data for %ds — kicking (scan timeout)", playerName, missingFor))
+								if not m.dryRun then
+									Env.tSpawn(function()
+										local ok, err = Chat().SendKickCommand(playerName)
+										if ok then
+											log("BanVerified", "Kick command sent for " .. playerName .. " (scan timeout)")
+										else
+											log("BanFailed", "Failed to kick " .. playerName .. ": " .. tostring(err))
+										end
+										notifyUI()
+									end)
+								else
+									log("Ban", "[DRY RUN] Would kick " .. playerName .. " for scan timeout")
+								end
+								State.KickedTimeouts[playerName] = {
+									time = os.time(),
+									elapsedSeconds = missingFor,
+									reason = "No hive data (scan timeout)",
+									dryRun = m.dryRun,
+								}
+								State.NoHiveDataSince[playerName] = nil
+							end
+						else
+							State.NoHiveDataSince[playerName] = nil
+						end
+					end
+				end
+			end
+		end
+
+		notifyUI()
+		return {
+			checked = checkedCount,
+			passed = passedCount,
+			failed = failedCount,
+		}
+	end
+
+	function Engine.Start()
+		if State.IsRunning then
+			log("Info", "Monitor already running")
+			return false
+		end
+
+		-- Ensure all current players have a join timestamp
+		local now = os.clock()
+		local players = Players:GetPlayers()
+		for i = 1, #players do
+			local p = players[i]
+			if p ~= LP and not State.PlayerJoinTimes[p.Name] then
+				State.PlayerJoinTimes[p.Name] = now
+			end
+		end
+
+		State.IsRunning = true
+		log("Start", "Monitoring started")
+
+		local hook = Webhook()
+		if hook and G.IsMonitorWebhookConfigured() then
+			Env.tSpawn(function()
+				hook.SendStartNotification()
+			end)
+		end
+
+		notifyUI()
+
+		Env.tSpawn(function()
+			while State.IsRunning and G.State.alive do
+				local results = Engine.RunCycle()
+				log("Scan", string.format("Scanned %d players: %d passed, %d failed", results.checked, results.passed, results.failed))
+
+				local interval = math.max(1, (mcfg().checkInterval or 30))
+				for _ = 1, interval do
+					if not State.IsRunning or not G.State.alive then
+						break
+					end
+					Env.tWait(1)
+				end
+			end
+		end)
+
+		return true
+	end
+
+	function Engine.Stop(silent)
+		if not State.IsRunning then
+			return false
+		end
+
+		State.IsRunning = false
+		log("Stop", "Monitoring stopped")
+
+		if not silent then
+			local hook = Webhook()
+			if hook and G.IsMonitorWebhookConfigured() then
+				Env.tSpawn(function()
+					hook.SendStopNotification()
+				end)
+			end
+		end
+
+		notifyUI()
+		return true
+	end
+
+	function Engine.Toggle()
+		if State.IsRunning then
+			return Engine.Stop(false)
+		end
+		return Engine.Start()
+	end
+
+	function Engine.GetStatus()
+		local m = mcfg()
+		local grace = m.gracePeriod or 20
+		local now = os.clock()
+		local inGrace = 0
+		for _, jt in pairs(State.PlayerJoinTimes) do
+			if (now - jt) < grace then
+				inGrace = inGrace + 1
+			end
+		end
+		local banned = 0
+		for _ in pairs(State.BannedPlayers) do
+			banned = banned + 1
+		end
+		local passed = 0
+		for _ in pairs(State.CheckedPlayers) do
+			passed = passed + 1
+		end
+		return {
+			running = State.IsRunning,
+			playersInGrace = inGrace,
+			playersBanned = banned,
+			playersPassed = passed,
+			lastScan = State.LastScanResults,
+		}
+	end
+
+	function Engine.Init()
+		local L = Logger()
+		if L then
+			L.Init()
+		end
+
+		-- Reset runtime state cleanly
+		State.IsRunning = false
+		State.PlayerJoinTimes = {}
+		State.BannedPlayers = {}
+		State.KickedTimeouts = {}
+		State.CheckedPlayers = {}
+		State.LastScanResults = {}
+		State.PendingBans = {}
+		State.NoHiveDataSince = {}
+
+		local now = os.clock()
+		local list = Players:GetPlayers()
+		for i = 1, #list do
+			local p = list[i]
+			if p ~= LP then
+				State.PlayerJoinTimes[p.Name] = now
+			end
+		end
+
+		local addConn = Players.PlayerAdded:Connect(function(player)
+			if player == LP then
+				return
+			end
+			State.PlayerJoinTimes[player.Name] = os.clock()
+			log("PlayerJoin", player.Name .. " joined the server")
+
+			if State.IsRunning and G.IsMonitorWebhookConfigured() then
+				local count = #Players:GetPlayers()
+				local maxP = mcfg().maxPlayers or 6
+				Env.tSpawn(function()
+					Webhook().SendPlayerJoinNotification(player.Name, count, maxP)
+				end)
+			end
+			notifyUI()
+		end)
+
+		local remConn = Players.PlayerRemoving:Connect(function(player)
+			if player == LP then
+				return
+			end
+			local name = player.Name
+			local hook = Webhook()
+
+			if State.PendingBans[name] then
+				State.PendingBans[name].verified = true
+				State.PendingBans[name].leftAt = os.time()
+				log("BanVerified", name .. " has left the server (removal confirmed)")
+			end
+
+			if State.BannedPlayers[name]
+				and not State.BannedPlayers[name].verified
+				and not State.BannedPlayers[name].pending
+				and not State.PendingBans[name]
+			then
+				State.BannedPlayers[name].verified = true
+				log("BanVerified", name .. " has left the server (removal confirmed)")
+				if State.IsRunning and hook and G.IsMonitorWebhookConfigured() then
+					local attempts = State.BannedPlayers[name].attempts or 0
+					Env.tSpawn(function()
+						hook.SendBanVerifiedNotification(name, "Player left server", attempts)
+					end)
+				end
+			end
+
+			if State.KickedTimeouts[name] then
+				log("BanVerified", name .. " has left the server (scan timeout kick confirmed)")
+				if State.IsRunning and hook and G.IsMonitorWebhookConfigured() then
+					local elapsed = State.KickedTimeouts[name].elapsedSeconds
+					Env.tSpawn(function()
+						hook.SendKickConfirmedNotification(name, elapsed)
+					end)
+				end
+			end
+
+			local wasRemoved = State.BannedPlayers[name] or State.PendingBans[name] or State.KickedTimeouts[name]
+			local joinTime = State.PlayerJoinTimes[name]
+			local playtime = joinTime and math.floor(os.clock() - joinTime) or nil
+
+			State.PlayerJoinTimes[name] = nil
+			State.CheckedPlayers[name] = nil
+			State.KickedTimeouts[name] = nil
+			State.NoHiveDataSince[name] = nil
+			State.LastScanResults[name] = nil
+			log("PlayerLeave", name .. " left the server")
+
+			if State.IsRunning and not wasRemoved and hook and G.IsMonitorWebhookConfigured() then
+				Env.tSpawn(function()
+					Env.tWait(0.1)
+					local count = #Players:GetPlayers()
+					local maxP = mcfg().maxPlayers or 6
+					hook.SendPlayerLeaveNotification(name, count, maxP, playtime)
+				end)
+			end
+
+			notifyUI()
+		end)
+
+		G.State.conns[#G.State.conns + 1] = addConn
+		G.State.conns[#G.State.conns + 1] = remConn
+
+		Engine.State = State
+		return Engine
+	end
+
+	G.Monitor.State = State
+	G.Monitor.Engine = Engine
+	return Engine
+end
+
 -- >>> module: ui/theme.lua
 _G.BlueHiveSync._mods["ui/theme"] = function()
 	-- ui/theme.lua — Elerium palette, verified Lucide icons, and safe Mouse+Touch UI helpers.
@@ -1703,11 +3781,16 @@ _G.BlueHiveSync._mods["ui/theme"] = function()
 			Grn = Color3.fromRGB(62, 201, 143),
 			Red = Color3.fromRGB(240, 104, 112),
 			Sky = Color3.fromRGB(86, 178, 255),
+			GrnBg = Color3.fromRGB(28, 46, 38),
+			RedBg = Color3.fromRGB(52, 30, 34),
+			GoldBg = Color3.fromRGB(50, 42, 26),
+			SkyBg = Color3.fromRGB(28, 38, 52),
 		},
 		ICO = {
 			Ind = "https://www.roblox.com/Thumbs/Asset.ashx?width=420&height=420&assetId=4731371541",
 			Sync = "rbxassetid://10723415903",
 			Hook = "rbxassetid://10723426722",
+			Mon = "rbxassetid://10734951847",
 			Set = "rbxassetid://10734950309",
 			Rip = "rbxassetid://266543268",
 			MBase = "rbxasset://textures/ui/TopBar/iconBase.png",
@@ -1981,8 +4064,8 @@ _G.BlueHiveSync._mods["ui/window"] = function()
 		})
 
 		local pillText = "BSS Sync"
-		local pw = Env.clamp(TextService:GetTextSize(pillText, 10, Enum.Font.GothamBold, Vector2.new(140, 20)).X + 12, 48, 100)
-		Th.cr(Th.txt(tBar, pillText, 10, Color3.fromRGB(16, 20, 28), Enum.Font.GothamBold, {
+		local pw = Env.clamp(TextService:GetTextSize(pillText, 10, Enum.Font.GothamBold, Vector2.new(140, 20)).X + 12, 48, 140)
+		local pillLbl = Th.txt(tBar, pillText, 10, Color3.fromRGB(16, 20, 28), Enum.Font.GothamBold, {
 			BackgroundTransparency = 0.2,
 			BackgroundColor3 = C.Sky,
 			BorderSizePixel = 0,
@@ -1990,7 +4073,20 @@ _G.BlueHiveSync._mods["ui/window"] = function()
 			AnchorPoint = Vector2.new(1, 0.5),
 			Position = UDim2.new(1, -30, 0.5, 0),
 			Size = UDim2.fromOffset(pw, 16),
-		}), 4)
+		})
+		Th.cr(pillLbl, 4)
+
+		local function setPill(txt, bgCol)
+			pcall(function()
+				local s = tostring(txt or "")
+				pillLbl.Text = s
+				local nw = Env.clamp(TextService:GetTextSize(s, 10, Enum.Font.GothamBold, Vector2.new(160, 20)).X + 12, 48, 140)
+				pillLbl.Size = UDim2.fromOffset(nw, 16)
+				if bgCol then
+					pillLbl.BackgroundColor3 = bgCol
+				end
+			end)
+		end
 
 		local colBtn = Th.mk("ImageButton", {
 			BackgroundTransparency = 1,
@@ -2119,8 +4215,9 @@ _G.BlueHiveSync._mods["ui/window"] = function()
 				Select = function()
 					selTab(rec)
 				end,
-				Folder = function(ft, right)
+				Folder = function(ft, right, defaultOpen)
 					local par = (right and isDesk) and rCol or lc
+					local open = (defaultOpen ~= false)
 					local fl = Th.mk("Frame", {
 						AutomaticSize = Enum.AutomaticSize.Y,
 						BackgroundColor3 = C.Tab,
@@ -2137,13 +4234,18 @@ _G.BlueHiveSync._mods["ui/window"] = function()
 						Size = UDim2.new(1, 0, 0, 24),
 					}, fl)
 					Th.cr(hd, 5)
-					Th.txt(hd, ft, 12, C.Txt, Enum.Font.GothamBold, { Position = UDim2.fromOffset(9, 0), Size = UDim2.new(1, -30, 1, 0) })
-					local ind = Th.mk("ImageLabel", { BackgroundTransparency = 1, Image = ICO.Ind, Rotation = 90, Position = UDim2.new(1, -22, 0, 3), Size = UDim2.fromOffset(18, 18) }, hd)
-					local bx = Th.mk("Frame", { AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 24), Size = UDim2.new(1, 0, 0, 0) }, fl)
+					local titleLbl = Th.txt(hd, ft, 12, C.Txt, Enum.Font.GothamBold, { Position = UDim2.fromOffset(9, 0), Size = UDim2.new(1, -30, 1, 0) })
+					local ind = Th.mk("ImageLabel", { BackgroundTransparency = 1, Image = ICO.Ind, Rotation = open and 90 or 180, Position = UDim2.new(1, -22, 0, 3), Size = UDim2.fromOffset(18, 18) }, hd)
+					local bx = Th.mk("Frame", {
+						AutomaticSize = Enum.AutomaticSize.Y,
+						BackgroundTransparency = 1,
+						Position = UDim2.fromOffset(0, 24),
+						Size = UDim2.new(1, 0, 0, 0),
+						Visible = open,
+					}, fl)
 					Th.pd(bx, 8, 8, 9, 9)
 					Th.ls(bx, 6)
 
-					local open = true
 					hd.Activated:Connect(function()
 						open = not open
 						bx.Visible = open
@@ -2155,6 +4257,22 @@ _G.BlueHiveSync._mods["ui/window"] = function()
 					end)
 
 					local api = {}
+
+					function api:SetTitle(nt)
+						pcall(function()
+							titleLbl.Text = tostring(nt or "")
+						end)
+					end
+
+					function api:Container()
+						local c = Th.mk("Frame", {
+							AutomaticSize = Enum.AutomaticSize.Y,
+							BackgroundTransparency = 1,
+							Size = UDim2.new(1, 0, 0, 0),
+						}, bx)
+						Th.ls(c, 4)
+						return c
+					end
 
 					function api:Label(t, col)
 						local l = Th.txt(bx, tostring(t or ""), 11.5, col or C.Mut, Enum.Font.GothamMedium, {
@@ -2215,6 +4333,16 @@ _G.BlueHiveSync._mods["ui/window"] = function()
 							SetText = function(nt)
 								pcall(function()
 									bt.Text = nt
+								end)
+							end,
+							SetColor = function(nbg, nfg)
+								pcall(function()
+									if nbg then
+										bt.BackgroundColor3 = nbg
+									end
+									if nfg then
+										bt.TextColor3 = nfg
+									end
 								end)
 							end,
 						}
@@ -2322,6 +4450,145 @@ _G.BlueHiveSync._mods["ui/window"] = function()
 							Get = function()
 								return sv
 							end,
+							Set = function(nv)
+								sv = U.trim(nv or "")
+								rn(false)
+							end,
+						}
+					end
+
+					function api:NumberInput(lb, val, minVal, maxVal, isFloat, onSet)
+						local rw = Th.mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22) }, bx)
+						Th.txt(rw, lb, 11, C.Mut, Enum.Font.GothamMedium, {
+							Size = UDim2.new(0.62, -4, 1, 0),
+							TextTruncate = Enum.TextTruncate.AtEnd,
+						})
+						local fr = Th.mk("Frame", {
+							BackgroundColor3 = C.Obj,
+							BorderSizePixel = 0,
+							AnchorPoint = Vector2.new(1, 0.5),
+							Position = UDim2.new(1, 0, 0.5, 0),
+							Size = UDim2.new(0.36, 0, 0, 20),
+						}, rw)
+						Th.cr(fr, 4)
+
+						local cur = tonumber(val) or minVal or 0
+						local function fmt(n)
+							if isFloat then
+								return string.format("%.2f", n)
+							end
+							return tostring(math.floor(n + 0.5))
+						end
+
+						local tb = Th.mk("TextBox", {
+							BackgroundTransparency = 1,
+							ClearTextOnFocus = false,
+							Font = Enum.Font.GothamBold,
+							MultiLine = false,
+							Text = fmt(cur),
+							TextColor3 = C.Txt,
+							TextSize = 11,
+							TextXAlignment = Enum.TextXAlignment.Center,
+							Size = UDim2.fromScale(1, 1),
+						}, fr)
+
+						tb.FocusLost:Connect(function()
+							local n = tonumber(tb.Text)
+							if not n or n ~= n then
+								tb.Text = fmt(cur)
+								return
+							end
+							if minVal ~= nil and n < minVal then
+								n = minVal
+							end
+							if maxVal ~= nil and n > maxVal then
+								n = maxVal
+							end
+							if not isFloat then
+								n = math.floor(n + 0.5)
+							end
+							cur = n
+							tb.Text = fmt(cur)
+							if onSet then
+								onSet(cur)
+							end
+						end)
+
+						return {
+							Get = function()
+								return cur
+							end,
+							Set = function(nv)
+								local n = tonumber(nv)
+								if n and n == n then
+									if minVal ~= nil and n < minVal then
+										n = minVal
+									end
+									if maxVal ~= nil and n > maxVal then
+										n = maxVal
+									end
+									if not isFloat then
+										n = math.floor(n + 0.5)
+									end
+									cur = n
+									pcall(function()
+										tb.Text = fmt(cur)
+									end)
+								end
+							end,
+						}
+					end
+
+					function api:CycleButton(lb, options, currentVal, onChange)
+						local rw = Th.mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22) }, bx)
+						Th.txt(rw, lb, 11, C.Mut, Enum.Font.GothamMedium, {
+							Size = UDim2.new(0.56, -4, 1, 0),
+							TextTruncate = Enum.TextTruncate.AtEnd,
+						})
+
+						local idx = 1
+						for i = 1, #options do
+							if options[i].value == currentVal then
+								idx = i
+								break
+							end
+						end
+
+						local bt = Th.mk("TextButton", {
+							AutoButtonColor = false,
+							BackgroundColor3 = C.ObjL,
+							BorderSizePixel = 0,
+							Font = Enum.Font.GothamBold,
+							Text = tostring(options[idx].display),
+							TextColor3 = C.Txt,
+							TextSize = 10.5,
+							AnchorPoint = Vector2.new(1, 0.5),
+							Position = UDim2.new(1, 0, 0.5, 0),
+							Size = UDim2.new(0.42, 0, 0, 20),
+						}, rw)
+						Th.cr(bt, 4)
+
+						bt.Activated:Connect(function()
+							idx = (idx % #options) + 1
+							local opt = options[idx]
+							bt.Text = tostring(opt.display)
+							if onChange then
+								onChange(opt.value)
+							end
+						end)
+
+						return {
+							Set = function(val)
+								for i = 1, #options do
+									if options[i].value == val then
+										idx = i
+										pcall(function()
+											bt.Text = tostring(options[i].display)
+										end)
+										break
+									end
+								end
+							end,
 						}
 					end
 
@@ -2333,7 +4600,7 @@ _G.BlueHiveSync._mods["ui/window"] = function()
 		G.UI.Screen = scr
 		G.UI.Main = main
 		G.UI.MobileBtn = mBtn
-		return { Screen = scr, MobileBtn = mBtn, mkTab = mkTab }
+		return { Screen = scr, MobileBtn = mBtn, mkTab = mkTab, SetPill = setPill }
 	end
 
 	return Win
@@ -2355,7 +4622,7 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 
 	local Tabs = {}
 
-	function Tabs.build(win)
+	function Tabs.build(win, buildMonitorTabFn)
 		local UI = G.UI
 		local needSet = (U.trim(cfg.url) == "" or G.GetKey() == "")
 
@@ -2405,6 +4672,10 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 		UI.lBf = fLv:Label("Bless / Bloat / Tide: —", C.Sky)
 		UI.lN = fLv:Label("Nectars: —", C.Mut)
 
+		if type(buildMonitorTabFn) == "function" then
+			buildMonitorTabFn(win)
+		end
+
 		UI.setTab = win.mkTab("Setup", ICO.Set)
 		local fCn = UI.setTab.Folder("Dashboard Connection", false)
 		UI.urlIn = fCn:TextBox("Ingest URL", cfg.url, function(v)
@@ -2435,7 +4706,11 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 		end, "Shows draggable floating toggle for Delta/mobile.")
 
 		if needSet then
-			UI.setTab.Select()
+			if UI.monTab and (G.IsMonitorWebhookConfigured() or (cfg.monitor and cfg.monitor.autoStart)) then
+				UI.monTab.Select()
+			else
+				UI.setTab.Select()
+			end
 		end
 
 		UI.UpdateLabels = function()
@@ -2474,9 +4749,562 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 	return Tabs
 end
 
+-- >>> module: ui/monitor_tab.lua
+_G.BlueHiveSync._mods["ui/monitor_tab"] = function()
+	-- ui/monitor_tab.lua — Native Elerium Monitor tab for VIP private-server moderation.
+	local G = _G.BlueHiveSync
+	local Players = G.Services.Players
+	local LP = G.Account.LP
+	local U = G.Util
+	local Env = G.Env
+	local Th = G.Theme
+	local C = Th.C
+	local ICO = Th.ICO
+
+	local MonitorTab = {}
+
+	local function clearContainer(box)
+		if not box then
+			return
+		end
+		local kids = box:GetChildren()
+		for i = 1, #kids do
+			local ch = kids[i]
+			if ch:IsA("Frame") or ch:IsA("TextLabel") or ch:IsA("TextButton") then
+				ch:Destroy()
+			end
+		end
+	end
+
+	local function makeRow(parent, bg, accent, height)
+		local row = Th.mk("Frame", {
+			BackgroundColor3 = bg,
+			BorderSizePixel = 0,
+			ClipsDescendants = true,
+			Size = UDim2.new(1, 0, 0, height or 24),
+		}, parent)
+		Th.cr(row, 4)
+		Th.mk("Frame", {
+			BackgroundColor3 = accent,
+			BorderSizePixel = 0,
+			Size = UDim2.new(0, 3, 1, 0),
+		}, row)
+		return row
+	end
+
+	function MonitorTab.build(win)
+		local UI = G.UI
+		local mcfg = G.Config.monitor
+		local Engine = G.Monitor.Engine
+		local MonState = G.Monitor.State
+		local Logger = G.Monitor.Logger
+		local Chat = G.Monitor.Chat
+		local Hook = G.Monitor.Webhook
+
+		UI.monTab = win.mkTab("Monitor", ICO.Mon)
+
+		-- ── Left Column: Live Status ─────────────────────────────────────────
+		local fPlayers = UI.monTab.Folder("Live Players (0/" .. tostring(mcfg.maxPlayers or 6) .. ")", false, true)
+		local statusLbl = fPlayers:Label("PAUSED · " .. Chat.GetPlatform() .. " · " .. (mcfg.useKick and "/kick" or "/ban"), C.Mut)
+		local playerBox = fPlayers:Container()
+
+		local fBanned = UI.monTab.Folder("Kicked / Banned", false, true)
+		local bannedBox = fBanned:Container()
+
+		local fLogs = UI.monTab.Folder("Recent Logs", false, false)
+		local logBox = fLogs:Container()
+
+		-- ── Right Column: Controls & Collapsible Settings ────────────────────
+		local fCtrl = UI.monTab.Folder("Controls", true, true)
+		local toggleBtn = fCtrl:Button("Start Monitor", function()
+			Engine.Toggle()
+		end, C.Grn)
+
+		fCtrl:Button("Scan Now", function()
+			if MonState.IsRunning then
+				local res = Engine.RunCycle()
+				if G.Notify then
+					G.Notify("Monitor Scan", string.format("Checked %d (%d pass, %d fail).", res.checked, res.passed, res.failed), "info")
+				end
+			else
+				Engine.ScanOnly()
+				if G.Notify then
+					G.Notify("Monitor Preview", "Updated live hive preview (paused).", "info")
+				end
+			end
+		end, C.Acc)
+
+		fCtrl:Switch("Auto-Start on Load", mcfg.autoStart, function(v)
+			mcfg.autoStart = v
+			G.SaveConfig()
+		end, "Starts monitoring automatically when HiveMind loads.")
+
+		fCtrl:Switch("Dry Run (Log Only)", mcfg.dryRun, function(v)
+			mcfg.dryRun = v
+			G.SaveConfig()
+			if UI.UpdateMonitor then
+				UI.UpdateMonitor()
+			end
+		end, "Logs violations without sending /kick or /ban commands.")
+
+		local manualBtn
+		fCtrl:Switch("Use /kick (off = /ban)", mcfg.useKick, function(v)
+			mcfg.useKick = v
+			G.SaveConfig()
+			if manualBtn then
+				manualBtn.SetText(v and "Kick Player" or "Ban Player")
+			end
+			if UI.UpdateMonitor then
+				UI.UpdateMonitor()
+			end
+		end, "Switches between /kick and /ban chat commands.")
+
+		local manualIn = fCtrl:TextBox("Player to kick/ban", "", nil, false)
+		manualBtn = fCtrl:Button(mcfg.useKick and "Kick Player" or "Ban Player", function()
+			local target = manualIn.Get()
+			local ok, msg = Engine.ManualBan(target)
+			if G.Notify then
+				G.Notify("Manual Action", msg, ok and "warn" or "err")
+			end
+			if ok then
+				manualIn.Set("")
+			end
+		end, C.Red)
+
+		-- Collapsible: Requirements & Timing
+		local fRules = UI.monTab.Folder("Requirements & Timing", true, false)
+		fRules:NumberInput("Min Bee Level", mcfg.minimumLevel, 1, 23, false, function(n)
+			mcfg.minimumLevel = n
+			G.SaveConfig()
+			if UI.UpdateMonitor then UI.UpdateMonitor() end
+		end)
+		fRules:NumberInput("Required %", math.floor((mcfg.requiredPercent or 0.80) * 100 + 0.5), 0, 100, false, function(n)
+			mcfg.requiredPercent = n / 100
+			G.SaveConfig()
+			if UI.UpdateMonitor then UI.UpdateMonitor() end
+		end)
+		fRules:NumberInput("Min Bees", mcfg.minBeesRequired, 1, 50, false, function(n)
+			mcfg.minBeesRequired = n
+			G.SaveConfig()
+			if UI.UpdateMonitor then UI.UpdateMonitor() end
+		end)
+		fRules:NumberInput("Max Players", mcfg.maxPlayers, 1, 6, false, function(n)
+			mcfg.maxPlayers = n
+			G.SaveConfig()
+			if UI.UpdateMonitor then UI.UpdateMonitor() end
+		end)
+		fRules:NumberInput("Scan Interval (s)", mcfg.checkInterval, 1, 300, false, function(n)
+			mcfg.checkInterval = n
+			G.SaveConfig()
+		end)
+		fRules:NumberInput("Grace Period (s)", mcfg.gracePeriod, 0, 120, false, function(n)
+			mcfg.gracePeriod = n
+			G.SaveConfig()
+			if UI.UpdateMonitor then UI.UpdateMonitor() end
+		end)
+		fRules:NumberInput("Scan Timeout (s)", mcfg.scanTimeout, 1, 300, false, function(n)
+			mcfg.scanTimeout = n
+			G.SaveConfig()
+			if UI.UpdateMonitor then UI.UpdateMonitor() end
+		end)
+		fRules:NumberInput("Ban Cooldown (s)", mcfg.banCooldown, 1, 60, false, function(n)
+			mcfg.banCooldown = n
+			G.SaveConfig()
+		end)
+
+		-- Collapsible: Whitelist
+		local fWl = UI.monTab.Folder("Whitelist", true, false)
+		local wlIn = fWl:TextBox("Username", "", nil, false)
+		local wlBox
+		local function rebuildWhitelist()
+			clearContainer(wlBox)
+			local wl = mcfg.whitelist or {}
+			if #wl == 0 then
+				Th.txt(wlBox, "No whitelisted usernames.", 11, C.Mut, Enum.Font.Gotham, {
+					Size = UDim2.new(1, 0, 0, 18),
+					TextXAlignment = Enum.TextXAlignment.Center,
+				})
+				return
+			end
+			for i = 1, #wl do
+				local name = wl[i]
+				local row = makeRow(wlBox, C.SkyBg, C.Sky, 22)
+				Th.txt(row, name, 11, C.Txt, Enum.Font.GothamMedium, {
+					Position = UDim2.fromOffset(8, 0),
+					Size = UDim2.new(1, -34, 1, 0),
+					TextTruncate = Enum.TextTruncate.AtEnd,
+				})
+				local rm = Th.mk("TextButton", {
+					AutoButtonColor = false,
+					BackgroundColor3 = C.Red,
+					BorderSizePixel = 0,
+					Font = Enum.Font.GothamBold,
+					Text = "x",
+					TextColor3 = Color3.new(1, 1, 1),
+					TextSize = 11,
+					AnchorPoint = Vector2.new(1, 0.5),
+					Position = UDim2.new(1, -4, 0.5, 0),
+					Size = UDim2.fromOffset(18, 16),
+				}, row)
+				Th.cr(rm, 3)
+				rm.Activated:Connect(function()
+					G.RemoveFromWhitelist(name)
+					rebuildWhitelist()
+					if UI.UpdateMonitor then
+						UI.UpdateMonitor()
+					end
+				end)
+			end
+		end
+
+		fWl:Button("Add to Whitelist", function()
+			local name = wlIn.Get()
+			if G.AddToWhitelist(name) then
+				wlIn.Set("")
+				rebuildWhitelist()
+				if UI.UpdateMonitor then
+					UI.UpdateMonitor()
+				end
+				if G.Notify then
+					G.Notify("Whitelist", "Added " .. name, "ok")
+				end
+			elseif G.Notify then
+				G.Notify("Whitelist", "Enter a new username.", "warn")
+			end
+		end, C.Grn)
+		wlBox = fWl:Container()
+		rebuildWhitelist()
+
+		-- Collapsible: Discord & Advanced
+		local fDisc = UI.monTab.Folder("Discord & Advanced", true, false)
+		fDisc:Switch("Monitor Notifications", mcfg.webhookEnabled, function(v)
+			mcfg.webhookEnabled = v
+			G.SaveConfig()
+		end, "Sends join/leave/kick alerts to the separate Monitor webhook below.")
+
+		local hookIn = fDisc:TextBox("Monitor Webhook URL", mcfg.webhookUrl, function(v)
+			if v ~= "" and not string.match(v, "^https?://") then
+				if G.Notify then
+					G.Notify("Webhook URL", "URL must start with https://", "err")
+				end
+				return
+			end
+			mcfg.webhookUrl = v
+			G.SaveConfig()
+		end, true)
+
+		local uidIn = fDisc:TextBox("Discord User ID", mcfg.discordUserId, function(v)
+			if v ~= "" and not string.match(v, "^%d+$") then
+				if G.Notify then
+					G.Notify("Discord User ID", "Use numbers only for @mentions.", "err")
+				end
+				return
+			end
+			mcfg.discordUserId = v
+			G.SaveConfig()
+		end, false)
+
+		fDisc:Button("Send Test Alert", function()
+			mcfg.webhookUrl = U.trim(hookIn.Get())
+			mcfg.discordUserId = U.trim(uidIn.Get())
+			G.SaveConfig()
+			local ok, msg = Hook.SendTestNotification()
+			if G.Notify then
+				G.Notify("Monitor Webhook", msg, ok and "ok" or "err")
+			end
+		end, C.Acc)
+
+		fDisc:Button("Test Chat", function()
+			local ok, msg = Chat.SendTestMessage()
+			if G.Notify then
+				G.Notify("Monitor Chat", ok and "Sent test message." or tostring(msg), ok and "ok" or "err")
+			end
+		end, C.ObjL)
+
+		fDisc:CycleButton("Platform Mode", {
+			{ display = "Auto", value = "auto" },
+			{ display = "Mobile", value = "mobile" },
+			{ display = "Desktop", value = "desktop" },
+		}, mcfg.mobileMode, function(v)
+			mcfg.mobileMode = v
+			G.SaveConfig()
+			if UI.UpdateMonitor then
+				UI.UpdateMonitor()
+			end
+		end)
+
+		fDisc:NumberInput("Mobile Re-Notify (s)", mcfg.mobileRenotifyInterval, 60, 3600, false, function(n)
+			mcfg.mobileRenotifyInterval = n
+			G.SaveConfig()
+		end)
+
+		fDisc:CycleButton("Log Level", {
+			{ display = "DEBUG", value = "DEBUG" },
+			{ display = "INFO", value = "INFO" },
+			{ display = "WARN", value = "WARN" },
+			{ display = "ERROR", value = "ERROR" },
+			{ display = "CRITICAL", value = "CRITICAL" },
+			{ display = "NONE", value = "NONE" },
+		}, mcfg.logLevel, function(v)
+			mcfg.logLevel = v
+			Logger.SetLevel(v)
+			G.SaveConfig()
+		end)
+
+		-- Clear logs button placed right under Recent Logs container
+		fLogs:Button("Clear Logs", function()
+			Logger.Clear()
+			if UI.UpdateMonitor then
+				UI.UpdateMonitor()
+			end
+		end, C.Obj)
+
+		local function refreshLogs()
+			clearContainer(logBox)
+			local entries = Logger.GetRecent(8)
+			if #entries == 0 then
+				Th.txt(logBox, "No log entries yet.", 10.5, C.Mut, Enum.Font.Gotham, {
+					Size = UDim2.new(1, 0, 0, 18),
+					TextXAlignment = Enum.TextXAlignment.Center,
+				})
+				return
+			end
+			for i = 1, #entries do
+				local e = entries[i]
+				local col = C.Mut
+				if e.level >= 4 then
+					col = C.Red
+				elseif e.level == 3 then
+					col = C.Gold
+				elseif e.type == "Pass" or e.type == "Start" or e.type == "BanVerified" then
+					col = C.Grn
+				end
+				Th.txt(logBox, string.format("[%s] %s", e.time, e.message), 10, col, Enum.Font.Gotham, {
+					AutomaticSize = Enum.AutomaticSize.Y,
+					TextWrapped = true,
+					Size = UDim2.new(1, 0, 0, 0),
+				})
+			end
+		end
+
+		local function refreshPlayers()
+			clearContainer(playerBox)
+			local list = Players:GetPlayers()
+			local otherCount = 0
+			local now = os.clock()
+			local grace = mcfg.gracePeriod or 20
+			local scanTimeout = mcfg.scanTimeout or 100
+			local minLvl = mcfg.minimumLevel or 17
+			local reqPct = (mcfg.requiredPercent or 0.80) * 100
+			local minBees = mcfg.minBeesRequired or 45
+
+			for i = 1, #list do
+				local p = list[i]
+				if p ~= LP then
+					otherCount = otherCount + 1
+					local pName = p.Name
+					local hiveData = MonState.LastScanResults[pName]
+					local checkedData = MonState.CheckedPlayers[pName]
+					local isWl = G.IsWhitelisted(pName)
+					local jt = MonState.PlayerJoinTimes[pName]
+					local inGrace = jt and ((now - jt) < grace)
+
+					local bg = C.Fld
+					local ac = C.Mut
+					local txtCol = C.Txt
+					local statTxt = "..."
+					local statCol = C.Mut
+
+					if isWl then
+						bg = C.SkyBg
+						ac = C.Sky
+						txtCol = C.Sky
+						statCol = C.Sky
+						if hiveData then
+							statTxt = string.format("LVL %.1f · WL", hiveData.avgLevel or 0)
+						else
+							statTxt = "whitelisted"
+						end
+					elseif inGrace then
+						local rem = math.max(0, math.ceil(grace - (now - jt)))
+						bg = C.GoldBg
+						ac = C.Gold
+						statCol = C.Gold
+						statTxt = string.format("⏳ %ds", rem)
+					elseif hiveData then
+						local avg = hiveData.avgLevel or 0
+						local total = hiveData.totalBees or 0
+						local pct = 0
+						if checkedData and checkedData.details and checkedData.details.percentAtLevel then
+							pct = checkedData.details.percentAtLevel * 100
+						elseif total > 0 then
+							local okCount = 0
+							for lvl, cnt in pairs(hiveData.levelCounts or {}) do
+								if lvl >= minLvl then
+									okCount = okCount + cnt
+								end
+							end
+							pct = (okCount / total) * 100
+						end
+						statTxt = string.format("LVL %.1f · %.0f%%", avg, pct)
+						if total < minBees then
+							bg = C.GoldBg
+							ac = C.Gold
+							statCol = C.Gold
+						elseif pct >= reqPct then
+							bg = C.GrnBg
+							ac = C.Grn
+							statCol = C.Grn
+						else
+							bg = C.RedBg
+							ac = C.Red
+							statCol = C.Red
+						end
+					else
+						local rem = 0
+						if jt then
+							rem = math.max(0, math.ceil((grace + scanTimeout) - (now - jt)))
+						end
+						bg = C.SkyBg
+						ac = C.Sky
+						statCol = C.Sky
+						statTxt = string.format("SCAN (%ds)", rem)
+					end
+
+					local row = makeRow(playerBox, bg, ac, 24)
+					Th.txt(row, pName, 11, txtCol, Enum.Font.GothamMedium, {
+						Position = UDim2.fromOffset(8, 0),
+						Size = UDim2.new(0.54, -8, 1, 0),
+						TextTruncate = Enum.TextTruncate.AtEnd,
+					})
+					Th.txt(row, statTxt, 10, statCol, Enum.Font.GothamBold, {
+						Position = UDim2.new(0.54, 0, 0, 0),
+						Size = UDim2.new(0.46, -6, 1, 0),
+						TextXAlignment = Enum.TextXAlignment.Right,
+					})
+
+					if not isWl then
+						local hit = Th.mk("TextButton", {
+							BackgroundTransparency = 1,
+							Text = "",
+							Size = UDim2.fromScale(1, 1),
+						}, row)
+						hit.Activated:Connect(function()
+							manualIn.Set(pName)
+							if G.Notify then
+								G.Notify("Monitor", "Selected " .. pName, "info")
+							end
+						end)
+					end
+				end
+			end
+
+			if otherCount == 0 then
+				Th.txt(playerBox, "No other players in server", 11, C.Mut, Enum.Font.Gotham, {
+					Size = UDim2.new(1, 0, 0, 20),
+					TextXAlignment = Enum.TextXAlignment.Center,
+				})
+			end
+		end
+
+		local function refreshBanned()
+			clearContainer(bannedBox)
+			local count = 0
+			for name, data in pairs(MonState.BannedPlayers) do
+				count = count + 1
+				local bg = C.GoldBg
+				local ac = C.Gold
+				local badge = "..."
+				if data.dryRun then
+					bg = C.GoldBg
+					ac = C.Gold
+					badge = "!"
+				elseif data.verified then
+					bg = C.GrnBg
+					ac = C.Grn
+					badge = "OK"
+				elseif data.failed then
+					bg = C.RedBg
+					ac = C.Red
+					badge = "F"
+				end
+				local row = makeRow(bannedBox, bg, ac, 22)
+				Th.txt(row, name, 10.5, ac, Enum.Font.GothamMedium, {
+					Position = UDim2.fromOffset(8, 0),
+					Size = UDim2.new(1, -34, 1, 0),
+					TextTruncate = Enum.TextTruncate.AtEnd,
+				})
+				Th.txt(row, badge, 9.5, ac, Enum.Font.GothamBold, {
+					AnchorPoint = Vector2.new(1, 0),
+					Position = UDim2.new(1, -6, 0, 0),
+					Size = UDim2.fromOffset(22, 22),
+					TextXAlignment = Enum.TextXAlignment.Center,
+				})
+			end
+
+			if count == 0 then
+				Th.txt(bannedBox, "None", 11, C.Mut, Enum.Font.Gotham, {
+					Size = UDim2.new(1, 0, 0, 18),
+					TextXAlignment = Enum.TextXAlignment.Center,
+				})
+			end
+		end
+
+		local updating = false
+		UI.UpdateMonitor = function()
+			if updating or not G.State.alive then
+				return
+			end
+			updating = true
+			pcall(function()
+				local total = #Players:GetPlayers()
+				local maxP = mcfg.maxPlayers or 6
+				fPlayers:SetTitle(string.format("Live Players (%d/%d)", total, maxP))
+
+				local running = MonState.IsRunning
+				local modeTxt = mcfg.dryRun and "DRY RUN" or (mcfg.useKick and "/kick" or "/ban")
+				local platTxt = Chat.GetPlatform()
+				if running then
+					statusLbl.Set(string.format("ACTIVE · %s · %s", platTxt, modeTxt), mcfg.dryRun and C.Gold or C.Grn)
+					toggleBtn.SetText("Stop Monitor")
+					toggleBtn.SetColor(C.Red, Color3.new(1, 1, 1))
+					if win.SetPill then
+						win.SetPill(string.format("Sync · MON %d/%d", total, maxP), mcfg.dryRun and C.Gold or C.Grn)
+					end
+				else
+					statusLbl.Set(string.format("PAUSED · %s · %s", platTxt, modeTxt), C.Mut)
+					toggleBtn.SetText("Start Monitor")
+					toggleBtn.SetColor(C.Grn, Color3.fromRGB(16, 20, 28))
+					if win.SetPill then
+						win.SetPill("BSS Sync", C.Sky)
+					end
+				end
+
+				refreshPlayers()
+				refreshBanned()
+				refreshLogs()
+			end)
+			updating = false
+		end
+
+		Logger.OnLog(function()
+			Env.tSpawn(function()
+				if UI.UpdateMonitor and G.State.alive then
+					pcall(refreshLogs)
+				end
+			end)
+		end)
+
+		UI.UpdateMonitor()
+	end
+
+	G.UI.MonitorTab = MonitorTab
+	return MonitorTab
+end
+
 -- >>> module: init.lua
 _G.BlueHiveSync._mods["init"] = function()
-	-- init.lua — Entrypoint for Blue Hive Sync (_G.BlueHiveSync modular build).
+	-- init.lua — Entrypoint for HiveMind (_G.BlueHiveSync modular build + integrated VIP Server Monitor).
 	local G = _G.BlueHiveSync
 
 	-- Core
@@ -2493,13 +5321,23 @@ _G.BlueHiveSync._mods["init"] = function()
 	-- Network
 	G.Require("network/sync")
 
+	-- VIP Server Monitor (opt-in, paused by default)
+	local MonLogger = G.Require("monitor/logger")
+	local MonScanner = G.Require("monitor/scanner")
+	local MonChat = G.Require("monitor/chat")
+	local MonWebhook = G.Require("monitor/webhook")
+	local MonEngine = G.Require("monitor/engine")
+
 	-- UI
 	G.Require("ui/theme")
 	local Win = G.Require("ui/window")
 	local Tabs = G.Require("ui/tabs")
+	local MonitorTab = G.Require("ui/monitor_tab")
+
+	MonEngine.Init()
 
 	local winObj = Win.create()
-	Tabs.build(winObj)
+	Tabs.build(winObj, MonitorTab.build)
 
 	-- Idempotent teardown stored on _G.BlueHiveSync.Cleanup
 	local function cleanup()
@@ -2509,6 +5347,9 @@ _G.BlueHiveSync._mods["init"] = function()
 		end
 		ST.cleaned = true
 		ST.alive = false
+		pcall(function()
+			MonEngine.Stop(true)
+		end)
 		for i = 1, #ST.conns do
 			pcall(function()
 				ST.conns[i]:Disconnect()
@@ -2520,10 +5361,95 @@ _G.BlueHiveSync._mods["init"] = function()
 				G.UI.Screen:Destroy()
 			end)
 		end
+		_G.BSSMonitor = nil
 	end
 	G.Cleanup = cleanup
 
-	-- Boot read-only telemetry & hourly auto-sync loop
+	-- _G.BSSMonitor compatibility facade for existing console/script workflows
+	_G.BSSMonitor = {
+		Config = G.Config.monitor,
+		Scanner = MonScanner,
+		Webhook = MonWebhook,
+		Chat = MonChat,
+		Monitor = MonEngine,
+		MonitorState = G.Monitor.State,
+		Logger = MonLogger,
+		start = function()
+			return MonEngine.Start()
+		end,
+		stop = function()
+			return MonEngine.Stop(false)
+		end,
+		toggle = function()
+			return MonEngine.Toggle()
+		end,
+		scan = function()
+			if G.Monitor.State.IsRunning then
+				return MonEngine.RunCycle()
+			end
+			return MonEngine.ScanOnly()
+		end,
+		status = function()
+			return MonEngine.GetStatus()
+		end,
+		ban = function(name)
+			return MonEngine.ManualBan(name)
+		end,
+		whitelist = function(name)
+			local ok = G.AddToWhitelist(name)
+			if G.UI.UpdateMonitor then
+				pcall(G.UI.UpdateMonitor)
+			end
+			return ok
+		end,
+		unwhitelist = function(name)
+			local ok = G.RemoveFromWhitelist(name)
+			if G.UI.UpdateMonitor then
+				pcall(G.UI.UpdateMonitor)
+			end
+			return ok
+		end,
+		showGui = function()
+			if G.UI.Main then
+				G.UI.Main.Visible = true
+			end
+		end,
+		hideGui = function()
+			if G.UI.Main then
+				G.UI.Main.Visible = false
+			end
+		end,
+		testChat = function()
+			return MonChat.SendTestMessage()
+		end,
+		testWebhook = function()
+			if not G.IsMonitorWebhookConfigured() then
+				print("[HiveMind Monitor] Webhook not configured. Set Monitor Webhook URL in Monitor -> Discord & Advanced.")
+				return false, "Not configured"
+			end
+			return MonWebhook.SendTestNotification()
+		end,
+		setLogLevel = function(level)
+			MonLogger.SetLevel(level)
+			if type(level) == "string" then
+				G.Config.monitor.logLevel = string.upper(level)
+				G.SaveConfig()
+			end
+		end,
+		getLogs = function(count)
+			return MonLogger.GetRecent(count or 20)
+		end,
+		clearLogs = function()
+			MonLogger.Clear()
+			if G.UI.UpdateMonitor then
+				pcall(G.UI.UpdateMonitor)
+			end
+		end,
+		cleanup = cleanup,
+		version = G.Const.VERSION,
+	}
+
+	-- Boot read-only telemetry, initial hive preview, and hourly auto-sync loop
 	local World = G.Readers.World
 	local Tele = G.Telemetry
 	local Net = G.Network
@@ -2532,19 +5458,58 @@ _G.BlueHiveSync._mods["init"] = function()
 	local Const = G.Const
 	local ST = G.State
 	local cfg = G.Config
+	local Players = G.Services.Players
+	local LP = G.Account.LP
 
 	World.loadZones()
 
+	local function needsMonitorCountdown()
+		local m = cfg.monitor
+		local grace = m.gracePeriod or 20
+		local totalTimeout = grace + (m.scanTimeout or 100)
+		local now = os.clock()
+		local monState = G.Monitor.State
+		local list = Players:GetPlayers()
+		for i = 1, #list do
+			local p = list[i]
+			if p ~= LP then
+				local jt = monState.PlayerJoinTimes[p.Name]
+				if jt then
+					local elapsed = now - jt
+					if elapsed < (grace + 2) then
+						return true
+					elseif elapsed < (totalTimeout + 2) and not monState.LastScanResults[p.Name] then
+						return true
+					end
+				end
+			end
+		end
+		return false
+	end
+
 	Env.tSpawn(function()
+		if cfg._migratedLegacyMonitor and G.Notify then
+			G.Notify("Monitor Migrated", "Imported settings from BSS-Monitor/config.json.", "info")
+		end
+
 		pcall(Tele.sampleBuff)
 		pcall(Tele.sampleHoney)
 		if G.UI.UpdateLabels then
 			G.UI.UpdateLabels()
 		end
 
+		Env.tWait(1)
+		if ST.alive then
+			if cfg.monitor.autoStart == true then
+				pcall(MonEngine.Start)
+			else
+				pcall(MonEngine.ScanOnly)
+			end
+		end
+
 		if cfg.autoEnabled and U.trim(cfg.url) ~= "" and G.GetKey() ~= "" then
 			Net.setStatus("Initial auto-sync in 6s...", G.Theme.C.Sky)
-			Env.tWait(6)
+			Env.tWait(5)
 			if ST.alive and cfg.autoEnabled then
 				Net.doSync("auto")
 			end
@@ -2579,10 +5544,13 @@ _G.BlueHiveSync._mods["init"] = function()
 			if G.UI.UpdateLabels then
 				G.UI.UpdateLabels()
 			end
+			if G.UI.UpdateMonitor and needsMonitorCountdown() then
+				pcall(G.UI.UpdateMonitor)
+			end
 		end
 	end)
 
-	print("[Blue Hive Sync] Loaded for " .. G.Account.LP.Name .. " (" .. G.Account.BADGE .. ", UserId " .. G.Account.UID .. ") via _G.BlueHiveSync.")
+	print("[HiveMind] Loaded v" .. G.Const.VERSION .. " for " .. LP.Name .. " (" .. G.Account.BADGE .. ", UserId " .. G.Account.UID .. ") via _G.BlueHiveSync & _G.BSSMonitor.")
 end
 
 _G.BlueHiveSync.Require("init")

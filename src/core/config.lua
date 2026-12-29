@@ -1,8 +1,41 @@
 -- core/config.lua — Persistent per-account config stored in bss_sync_config.json.
 local G = _G.BlueHiveSync
 local U = G.Util
+local Env = G.Env
 local UID = G.Account.UID
 local CFG_FILE = G.Const.CFG_FILE
+
+local VALID_LOG_LEVELS = {
+	DEBUG = true,
+	INFO = true,
+	WARN = true,
+	ERROR = true,
+	CRITICAL = true,
+	NONE = true,
+}
+
+local function defaultMonitor()
+	return {
+		autoStart = false,
+		dryRun = false,
+		useKick = true,
+		minimumLevel = 17,
+		requiredPercent = 0.80,
+		minBeesRequired = 45,
+		maxPlayers = 6,
+		checkInterval = 30,
+		gracePeriod = 20,
+		scanTimeout = 100,
+		banCooldown = 5,
+		whitelist = {},
+		webhookEnabled = true,
+		webhookUrl = "",
+		discordUserId = "",
+		mobileRenotifyInterval = 300,
+		mobileMode = "auto",
+		logLevel = "WARN",
+	}
+end
 
 local cfg = {
 	url = G.Const.DEFAULT_URL,
@@ -12,7 +45,172 @@ local cfg = {
 	recordGraphs = true,
 	sendDiscord = true,
 	showMobileToggle = G.Env.isTouch,
+	monitor = defaultMonitor(),
+	_migratedLegacyMonitor = false,
 }
+
+local function clampInt(v, lo, hi, fallback)
+	local n = tonumber(v)
+	if not n or n ~= n then
+		return fallback
+	end
+	return math.floor(Env.clamp(math.floor(n + 0.5), lo, hi))
+end
+
+local function normalizeWhitelist(list)
+	local out = {}
+	local seen = {}
+	if type(list) == "table" then
+		for i = 1, #list do
+			local name = list[i]
+			if type(name) == "string" then
+				local trimmed = U.trim(name)
+				local low = string.lower(trimmed)
+				if trimmed ~= "" and not seen[low] then
+					seen[low] = true
+					out[#out + 1] = trimmed
+				end
+			end
+		end
+	end
+	return out
+end
+
+local function pick(tbl, camelKey, upperKey)
+	local v = tbl[camelKey]
+	if v ~= nil then
+		return v, true
+	end
+	if upperKey ~= nil and tbl[upperKey] ~= nil then
+		return tbl[upperKey], true
+	end
+	return nil, false
+end
+
+function G.ApplyMonitorTable(tbl)
+	if type(tbl) ~= "table" then
+		return
+	end
+	local m = cfg.monitor
+
+	local v, has = pick(tbl, "autoStart", "AUTO_START")
+	if has and type(v) == "boolean" then
+		m.autoStart = v
+	end
+
+	v, has = pick(tbl, "dryRun", "DRY_RUN")
+	if has and type(v) == "boolean" then
+		m.dryRun = v
+	end
+
+	v, has = pick(tbl, "useKick", "USE_KICK")
+	if has and type(v) == "boolean" then
+		m.useKick = v
+	end
+
+	v, has = pick(tbl, "webhookEnabled", "WEBHOOK_ENABLED")
+	if has and type(v) == "boolean" then
+		m.webhookEnabled = v
+	end
+
+	v, has = pick(tbl, "minimumLevel", "MINIMUM_LEVEL")
+	if has then
+		m.minimumLevel = clampInt(v, 1, 23, m.minimumLevel)
+	end
+
+	v, has = pick(tbl, "requiredPercent", "REQUIRED_PERCENT")
+	if has then
+		local n = tonumber(v)
+		if n and n == n then
+			if n > 1 and n <= 100 then
+				n = n / 100
+			end
+			m.requiredPercent = Env.clamp(n, 0, 1)
+		end
+	end
+
+	v, has = pick(tbl, "minBeesRequired", "MIN_BEES_REQUIRED")
+	if has then
+		m.minBeesRequired = clampInt(v, 1, 50, m.minBeesRequired)
+	end
+
+	v, has = pick(tbl, "maxPlayers", "MAX_PLAYERS")
+	if has then
+		m.maxPlayers = clampInt(v, 1, 6, m.maxPlayers)
+	end
+
+	v, has = pick(tbl, "checkInterval", "CHECK_INTERVAL")
+	if has then
+		m.checkInterval = clampInt(v, 1, 300, m.checkInterval)
+	end
+
+	v, has = pick(tbl, "gracePeriod", "GRACE_PERIOD")
+	if has then
+		m.gracePeriod = clampInt(v, 0, 120, m.gracePeriod)
+	end
+
+	v, has = pick(tbl, "scanTimeout", "SCAN_TIMEOUT")
+	if has then
+		m.scanTimeout = clampInt(v, 1, 300, m.scanTimeout)
+	end
+
+	v, has = pick(tbl, "banCooldown", "BAN_COOLDOWN")
+	if has then
+		m.banCooldown = clampInt(v, 1, 60, m.banCooldown)
+	end
+
+	v, has = pick(tbl, "mobileRenotifyInterval", "MOBILE_RENOTIFY_INTERVAL")
+	if has then
+		m.mobileRenotifyInterval = clampInt(v, 60, 3600, m.mobileRenotifyInterval)
+	end
+
+	v, has = pick(tbl, "whitelist", "WHITELIST")
+	if has and type(v) == "table" then
+		m.whitelist = normalizeWhitelist(v)
+	end
+
+	v, has = pick(tbl, "webhookUrl", "WEBHOOK_URL")
+	if has and type(v) == "string" then
+		m.webhookUrl = U.trim(v)
+	end
+
+	v, has = pick(tbl, "discordUserId", "DISCORD_USER_ID")
+	if has and type(v) == "string" then
+		m.discordUserId = U.trim(v)
+	end
+
+	v, has = pick(tbl, "mobileMode", "MOBILE_MODE")
+	if has then
+		if v == true or v == "mobile" then
+			m.mobileMode = "mobile"
+		elseif v == false or v == "desktop" then
+			m.mobileMode = "desktop"
+		elseif v == "auto" then
+			m.mobileMode = "auto"
+		end
+	end
+
+	v, has = pick(tbl, "logLevel", "LOG_LEVEL")
+	if has and type(v) == "string" then
+		local up = string.upper(U.trim(v))
+		if VALID_LOG_LEVELS[up] then
+			m.logLevel = up
+		end
+	end
+end
+
+-- Precedence:
+-- 1) defaults
+-- 2) _G.BSSMonitorConfig overrides
+-- 3) saved bss_sync_config.json (persisted UI edits take precedence)
+-- 4) one-time auto-migration from BSS-Monitor/config.json if no saved monitor block exists
+local explicitAutoStart = false
+if type(_G.BSSMonitorConfig) == "table" then
+	if _G.BSSMonitorConfig.AUTO_START == true or _G.BSSMonitorConfig.autoStart == true then
+		explicitAutoStart = true
+	end
+	G.ApplyMonitorTable(_G.BSSMonitorConfig)
+end
 
 local saved = U.readJson(CFG_FILE)
 if saved then
@@ -37,6 +235,7 @@ end
 G.Config = cfg
 
 function G.SaveConfig()
+	local m = cfg.monitor
 	return U.writeJson(CFG_FILE, {
 		url = U.trim(cfg.url),
 		keys = cfg.keys,
@@ -45,7 +244,41 @@ function G.SaveConfig()
 		recordGraphs = cfg.recordGraphs == true,
 		sendDiscord = cfg.sendDiscord == true,
 		showMobileToggle = cfg.showMobileToggle == true,
+		monitor = {
+			autoStart = m.autoStart == true,
+			dryRun = m.dryRun == true,
+			useKick = m.useKick == true,
+			minimumLevel = m.minimumLevel,
+			requiredPercent = m.requiredPercent,
+			minBeesRequired = m.minBeesRequired,
+			maxPlayers = m.maxPlayers,
+			checkInterval = m.checkInterval,
+			gracePeriod = m.gracePeriod,
+			scanTimeout = m.scanTimeout,
+			banCooldown = m.banCooldown,
+			whitelist = U.arr(m.whitelist),
+			webhookEnabled = m.webhookEnabled == true,
+			webhookUrl = U.trim(m.webhookUrl),
+			discordUserId = U.trim(m.discordUserId),
+			mobileRenotifyInterval = m.mobileRenotifyInterval,
+			mobileMode = m.mobileMode,
+			logLevel = m.logLevel,
+		},
 	})
+end
+
+if saved and type(saved.monitor) == "table" then
+	G.ApplyMonitorTable(saved.monitor)
+else
+	local legacy = U.readJson(G.Const.LEGACY_MONITOR_CFG)
+	if type(legacy) == "table" then
+		G.ApplyMonitorTable(legacy)
+		if not explicitAutoStart then
+			cfg.monitor.autoStart = false
+		end
+		cfg._migratedLegacyMonitor = true
+		G.SaveConfig()
+	end
 end
 
 function G.GetKey()
@@ -54,6 +287,58 @@ end
 
 function G.GetWebhook()
 	return U.trim((cfg.webhooks and cfg.webhooks[UID]) or "")
+end
+
+function G.IsWhitelisted(username)
+	if type(username) ~= "string" then
+		return false
+	end
+	local low = string.lower(U.trim(username))
+	if low == "" then
+		return false
+	end
+	local wl = cfg.monitor.whitelist or {}
+	for i = 1, #wl do
+		if string.lower(wl[i]) == low then
+			return true
+		end
+	end
+	return false
+end
+
+function G.AddToWhitelist(username)
+	local trimmed = U.trim(username)
+	if trimmed == "" or G.IsWhitelisted(trimmed) then
+		return false
+	end
+	local wl = cfg.monitor.whitelist
+	wl[#wl + 1] = trimmed
+	G.SaveConfig()
+	return true
+end
+
+function G.RemoveFromWhitelist(username)
+	local low = string.lower(U.trim(username))
+	if low == "" then
+		return false
+	end
+	local wl = cfg.monitor.whitelist
+	for i = 1, #wl do
+		if string.lower(wl[i]) == low then
+			table.remove(wl, i)
+			G.SaveConfig()
+			return true
+		end
+	end
+	return false
+end
+
+function G.IsMonitorWebhookConfigured()
+	local m = cfg.monitor
+	if m.webhookEnabled ~= true then
+		return false
+	end
+	return U.trim(m.webhookUrl) ~= ""
 end
 
 return cfg

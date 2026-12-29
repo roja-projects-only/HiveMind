@@ -16,10 +16,16 @@ export const MODULE_ORDER = [
   "readers/buffs",
   "readers/telemetry",
   "network/sync",
+  "monitor/logger",
+  "monitor/scanner",
+  "monitor/chat",
+  "monitor/webhook",
+  "monitor/engine",
   "ui/theme",
   "ui/notify",
   "ui/window",
   "ui/tabs",
+  "ui/monitor_tab",
   "init",
 ];
 
@@ -156,6 +162,10 @@ export function validateLuaBundle(src) {
     const prev = tokens[k - 1];
     if (prev && prev.t === "p" && (prev.v === "." || prev.v === ":")) continue;
     const v = tk.v;
+    if (v === "continue") {
+      errors.push(`Forbidden Luau keyword 'continue' at line ${tk.line}`);
+      continue;
+    }
     if (v === "function" || v === "if" || v === "for" || v === "while" || v === "do" || v === "repeat") {
       if (
         v === "do" &&
@@ -192,9 +202,9 @@ export function buildLuaBundle({ writeOutputs = true } = {}) {
   const parts = [];
   parts.push(
     [
-      "-- HiveMind — Read-Only BSS Sync & StatMonitor Recorder (auto-built from src/)",
+      "-- HiveMind — BSS Sync, StatMonitor Recorder & VIP Server Monitor (auto-built from src/)",
       '-- Loader: loadstring(game:HttpGet("https://raw.githubusercontent.com/roja-projects-only/HiveMind/main/main.lua"))()',
-      "-- 100% READ-ONLY · Universal Lua 5.1 / Delta / Roblox · Shared state in _G.BlueHiveSync",
+      "-- Universal Lua 5.1 / Delta / Roblox · Shared state in _G.BlueHiveSync",
       "",
       'if _G.BlueHiveSync and type(_G.BlueHiveSync.Cleanup) == "function" then',
       "\tpcall(_G.BlueHiveSync.Cleanup)",
@@ -202,6 +212,9 @@ export function buildLuaBundle({ writeOutputs = true } = {}) {
       "if _G.__BssHiveSyncCleanup then",
       "\tpcall(_G.__BssHiveSyncCleanup)",
       "\t_G.__BssHiveSyncCleanup = nil",
+      "end",
+      'if _G.BSSMonitor and type(_G.BSSMonitor.cleanup) == "function" then',
+      "\tpcall(_G.BSSMonitor.cleanup)",
       "end",
       "",
       "_G.BlueHiveSync = { _mods = {}, _cache = {} }",

@@ -12,7 +12,7 @@ local Tele = G.Telemetry
 
 local Tabs = {}
 
-function Tabs.build(win)
+function Tabs.build(win, buildMonitorTabFn)
 	local UI = G.UI
 	local needSet = (U.trim(cfg.url) == "" or G.GetKey() == "")
 
@@ -62,6 +62,10 @@ function Tabs.build(win)
 	UI.lBf = fLv:Label("Bless / Bloat / Tide: —", C.Sky)
 	UI.lN = fLv:Label("Nectars: —", C.Mut)
 
+	if type(buildMonitorTabFn) == "function" then
+		buildMonitorTabFn(win)
+	end
+
 	UI.setTab = win.mkTab("Setup", ICO.Set)
 	local fCn = UI.setTab.Folder("Dashboard Connection", false)
 	UI.urlIn = fCn:TextBox("Ingest URL", cfg.url, function(v)
@@ -92,7 +96,11 @@ function Tabs.build(win)
 	end, "Shows draggable floating toggle for Delta/mobile.")
 
 	if needSet then
-		UI.setTab.Select()
+		if UI.monTab and (G.IsMonitorWebhookConfigured() or (cfg.monitor and cfg.monitor.autoStart)) then
+			UI.monTab.Select()
+		else
+			UI.setTab.Select()
+		end
 	end
 
 	UI.UpdateLabels = function()

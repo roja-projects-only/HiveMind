@@ -1,4 +1,4 @@
--- init.lua — Entrypoint for Blue Hive Sync (_G.BlueHiveSync modular build).
+-- init.lua — Entrypoint for HiveMind (_G.BlueHiveSync modular build + integrated VIP Server Monitor).
 local G = _G.BlueHiveSync
 
 -- Core
@@ -15,13 +15,23 @@ G.Require("readers/telemetry")
 -- Network
 G.Require("network/sync")
 
+-- VIP Server Monitor (opt-in, paused by default)
+local MonLogger = G.Require("monitor/logger")
+local MonScanner = G.Require("monitor/scanner")
+local MonChat = G.Require("monitor/chat")
+local MonWebhook = G.Require("monitor/webhook")
+local MonEngine = G.Require("monitor/engine")
+
 -- UI
 G.Require("ui/theme")
 local Win = G.Require("ui/window")
 local Tabs = G.Require("ui/tabs")
+local MonitorTab = G.Require("ui/monitor_tab")
+
+MonEngine.Init()
 
 local winObj = Win.create()
-Tabs.build(winObj)
+Tabs.build(winObj, MonitorTab.build)
 
 -- Idempotent teardown stored on _G.BlueHiveSync.Cleanup
 local function cleanup()
@@ -31,6 +41,9 @@ local function cleanup()
 	end
 	ST.cleaned = true
 	ST.alive = false
+	pcall(function()
+		MonEngine.Stop(true)
+	end)
 	for i = 1, #ST.conns do
 		pcall(function()
 			ST.conns[i]:Disconnect()
@@ -42,10 +55,95 @@ local function cleanup()
 			G.UI.Screen:Destroy()
 		end)
 	end
+	_G.BSSMonitor = nil
 end
 G.Cleanup = cleanup
 
--- Boot read-only telemetry & hourly auto-sync loop
+-- _G.BSSMonitor compatibility facade for existing console/script workflows
+_G.BSSMonitor = {
+	Config = G.Config.monitor,
+	Scanner = MonScanner,
+	Webhook = MonWebhook,
+	Chat = MonChat,
+	Monitor = MonEngine,
+	MonitorState = G.Monitor.State,
+	Logger = MonLogger,
+	start = function()
+		return MonEngine.Start()
+	end,
+	stop = function()
+		return MonEngine.Stop(false)
+	end,
+	toggle = function()
+		return MonEngine.Toggle()
+	end,
+	scan = function()
+		if G.Monitor.State.IsRunning then
+			return MonEngine.RunCycle()
+		end
+		return MonEngine.ScanOnly()
+	end,
+	status = function()
+		return MonEngine.GetStatus()
+	end,
+	ban = function(name)
+		return MonEngine.ManualBan(name)
+	end,
+	whitelist = function(name)
+		local ok = G.AddToWhitelist(name)
+		if G.UI.UpdateMonitor then
+			pcall(G.UI.UpdateMonitor)
+		end
+		return ok
+	end,
+	unwhitelist = function(name)
+		local ok = G.RemoveFromWhitelist(name)
+		if G.UI.UpdateMonitor then
+			pcall(G.UI.UpdateMonitor)
+		end
+		return ok
+	end,
+	showGui = function()
+		if G.UI.Main then
+			G.UI.Main.Visible = true
+		end
+	end,
+	hideGui = function()
+		if G.UI.Main then
+			G.UI.Main.Visible = false
+		end
+	end,
+	testChat = function()
+		return MonChat.SendTestMessage()
+	end,
+	testWebhook = function()
+		if not G.IsMonitorWebhookConfigured() then
+			print("[HiveMind Monitor] Webhook not configured. Set Monitor Webhook URL in Monitor -> Discord & Advanced.")
+			return false, "Not configured"
+		end
+		return MonWebhook.SendTestNotification()
+	end,
+	setLogLevel = function(level)
+		MonLogger.SetLevel(level)
+		if type(level) == "string" then
+			G.Config.monitor.logLevel = string.upper(level)
+			G.SaveConfig()
+		end
+	end,
+	getLogs = function(count)
+		return MonLogger.GetRecent(count or 20)
+	end,
+	clearLogs = function()
+		MonLogger.Clear()
+		if G.UI.UpdateMonitor then
+			pcall(G.UI.UpdateMonitor)
+		end
+	end,
+	cleanup = cleanup,
+	version = G.Const.VERSION,
+}
+
+-- Boot read-only telemetry, initial hive preview, and hourly auto-sync loop
 local World = G.Readers.World
 local Tele = G.Telemetry
 local Net = G.Network
@@ -54,19 +152,58 @@ local U = G.Util
 local Const = G.Const
 local ST = G.State
 local cfg = G.Config
+local Players = G.Services.Players
+local LP = G.Account.LP
 
 World.loadZones()
 
+local function needsMonitorCountdown()
+	local m = cfg.monitor
+	local grace = m.gracePeriod or 20
+	local totalTimeout = grace + (m.scanTimeout or 100)
+	local now = os.clock()
+	local monState = G.Monitor.State
+	local list = Players:GetPlayers()
+	for i = 1, #list do
+		local p = list[i]
+		if p ~= LP then
+			local jt = monState.PlayerJoinTimes[p.Name]
+			if jt then
+				local elapsed = now - jt
+				if elapsed < (grace + 2) then
+					return true
+				elseif elapsed < (totalTimeout + 2) and not monState.LastScanResults[p.Name] then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
 Env.tSpawn(function()
+	if cfg._migratedLegacyMonitor and G.Notify then
+		G.Notify("Monitor Migrated", "Imported settings from BSS-Monitor/config.json.", "info")
+	end
+
 	pcall(Tele.sampleBuff)
 	pcall(Tele.sampleHoney)
 	if G.UI.UpdateLabels then
 		G.UI.UpdateLabels()
 	end
 
+	Env.tWait(1)
+	if ST.alive then
+		if cfg.monitor.autoStart == true then
+			pcall(MonEngine.Start)
+		else
+			pcall(MonEngine.ScanOnly)
+		end
+	end
+
 	if cfg.autoEnabled and U.trim(cfg.url) ~= "" and G.GetKey() ~= "" then
 		Net.setStatus("Initial auto-sync in 6s...", G.Theme.C.Sky)
-		Env.tWait(6)
+		Env.tWait(5)
 		if ST.alive and cfg.autoEnabled then
 			Net.doSync("auto")
 		end
@@ -101,7 +238,10 @@ Env.tSpawn(function()
 		if G.UI.UpdateLabels then
 			G.UI.UpdateLabels()
 		end
+		if G.UI.UpdateMonitor and needsMonitorCountdown() then
+			pcall(G.UI.UpdateMonitor)
+		end
 	end
 end)
 
-print("[Blue Hive Sync] Loaded for " .. G.Account.LP.Name .. " (" .. G.Account.BADGE .. ", UserId " .. G.Account.UID .. ") via _G.BlueHiveSync.")
+print("[HiveMind] Loaded v" .. G.Const.VERSION .. " for " .. LP.Name .. " (" .. G.Account.BADGE .. ", UserId " .. G.Account.UID .. ") via _G.BlueHiveSync & _G.BSSMonitor.")

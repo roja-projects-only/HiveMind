@@ -73,8 +73,8 @@ function Win.create()
 	})
 
 	local pillText = "BSS Sync"
-	local pw = Env.clamp(TextService:GetTextSize(pillText, 10, Enum.Font.GothamBold, Vector2.new(140, 20)).X + 12, 48, 100)
-	Th.cr(Th.txt(tBar, pillText, 10, Color3.fromRGB(16, 20, 28), Enum.Font.GothamBold, {
+	local pw = Env.clamp(TextService:GetTextSize(pillText, 10, Enum.Font.GothamBold, Vector2.new(140, 20)).X + 12, 48, 140)
+	local pillLbl = Th.txt(tBar, pillText, 10, Color3.fromRGB(16, 20, 28), Enum.Font.GothamBold, {
 		BackgroundTransparency = 0.2,
 		BackgroundColor3 = C.Sky,
 		BorderSizePixel = 0,
@@ -82,7 +82,20 @@ function Win.create()
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -30, 0.5, 0),
 		Size = UDim2.fromOffset(pw, 16),
-	}), 4)
+	})
+	Th.cr(pillLbl, 4)
+
+	local function setPill(txt, bgCol)
+		pcall(function()
+			local s = tostring(txt or "")
+			pillLbl.Text = s
+			local nw = Env.clamp(TextService:GetTextSize(s, 10, Enum.Font.GothamBold, Vector2.new(160, 20)).X + 12, 48, 140)
+			pillLbl.Size = UDim2.fromOffset(nw, 16)
+			if bgCol then
+				pillLbl.BackgroundColor3 = bgCol
+			end
+		end)
+	end
 
 	local colBtn = Th.mk("ImageButton", {
 		BackgroundTransparency = 1,
@@ -211,8 +224,9 @@ function Win.create()
 			Select = function()
 				selTab(rec)
 			end,
-			Folder = function(ft, right)
+			Folder = function(ft, right, defaultOpen)
 				local par = (right and isDesk) and rCol or lc
+				local open = (defaultOpen ~= false)
 				local fl = Th.mk("Frame", {
 					AutomaticSize = Enum.AutomaticSize.Y,
 					BackgroundColor3 = C.Tab,
@@ -229,13 +243,18 @@ function Win.create()
 					Size = UDim2.new(1, 0, 0, 24),
 				}, fl)
 				Th.cr(hd, 5)
-				Th.txt(hd, ft, 12, C.Txt, Enum.Font.GothamBold, { Position = UDim2.fromOffset(9, 0), Size = UDim2.new(1, -30, 1, 0) })
-				local ind = Th.mk("ImageLabel", { BackgroundTransparency = 1, Image = ICO.Ind, Rotation = 90, Position = UDim2.new(1, -22, 0, 3), Size = UDim2.fromOffset(18, 18) }, hd)
-				local bx = Th.mk("Frame", { AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 24), Size = UDim2.new(1, 0, 0, 0) }, fl)
+				local titleLbl = Th.txt(hd, ft, 12, C.Txt, Enum.Font.GothamBold, { Position = UDim2.fromOffset(9, 0), Size = UDim2.new(1, -30, 1, 0) })
+				local ind = Th.mk("ImageLabel", { BackgroundTransparency = 1, Image = ICO.Ind, Rotation = open and 90 or 180, Position = UDim2.new(1, -22, 0, 3), Size = UDim2.fromOffset(18, 18) }, hd)
+				local bx = Th.mk("Frame", {
+					AutomaticSize = Enum.AutomaticSize.Y,
+					BackgroundTransparency = 1,
+					Position = UDim2.fromOffset(0, 24),
+					Size = UDim2.new(1, 0, 0, 0),
+					Visible = open,
+				}, fl)
 				Th.pd(bx, 8, 8, 9, 9)
 				Th.ls(bx, 6)
 
-				local open = true
 				hd.Activated:Connect(function()
 					open = not open
 					bx.Visible = open
@@ -247,6 +266,22 @@ function Win.create()
 				end)
 
 				local api = {}
+
+				function api:SetTitle(nt)
+					pcall(function()
+						titleLbl.Text = tostring(nt or "")
+					end)
+				end
+
+				function api:Container()
+					local c = Th.mk("Frame", {
+						AutomaticSize = Enum.AutomaticSize.Y,
+						BackgroundTransparency = 1,
+						Size = UDim2.new(1, 0, 0, 0),
+					}, bx)
+					Th.ls(c, 4)
+					return c
+				end
 
 				function api:Label(t, col)
 					local l = Th.txt(bx, tostring(t or ""), 11.5, col or C.Mut, Enum.Font.GothamMedium, {
@@ -307,6 +342,16 @@ function Win.create()
 						SetText = function(nt)
 							pcall(function()
 								bt.Text = nt
+							end)
+						end,
+						SetColor = function(nbg, nfg)
+							pcall(function()
+								if nbg then
+									bt.BackgroundColor3 = nbg
+								end
+								if nfg then
+									bt.TextColor3 = nfg
+								end
 							end)
 						end,
 					}
@@ -414,6 +459,145 @@ function Win.create()
 						Get = function()
 							return sv
 						end,
+						Set = function(nv)
+							sv = U.trim(nv or "")
+							rn(false)
+						end,
+					}
+				end
+
+				function api:NumberInput(lb, val, minVal, maxVal, isFloat, onSet)
+					local rw = Th.mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22) }, bx)
+					Th.txt(rw, lb, 11, C.Mut, Enum.Font.GothamMedium, {
+						Size = UDim2.new(0.62, -4, 1, 0),
+						TextTruncate = Enum.TextTruncate.AtEnd,
+					})
+					local fr = Th.mk("Frame", {
+						BackgroundColor3 = C.Obj,
+						BorderSizePixel = 0,
+						AnchorPoint = Vector2.new(1, 0.5),
+						Position = UDim2.new(1, 0, 0.5, 0),
+						Size = UDim2.new(0.36, 0, 0, 20),
+					}, rw)
+					Th.cr(fr, 4)
+
+					local cur = tonumber(val) or minVal or 0
+					local function fmt(n)
+						if isFloat then
+							return string.format("%.2f", n)
+						end
+						return tostring(math.floor(n + 0.5))
+					end
+
+					local tb = Th.mk("TextBox", {
+						BackgroundTransparency = 1,
+						ClearTextOnFocus = false,
+						Font = Enum.Font.GothamBold,
+						MultiLine = false,
+						Text = fmt(cur),
+						TextColor3 = C.Txt,
+						TextSize = 11,
+						TextXAlignment = Enum.TextXAlignment.Center,
+						Size = UDim2.fromScale(1, 1),
+					}, fr)
+
+					tb.FocusLost:Connect(function()
+						local n = tonumber(tb.Text)
+						if not n or n ~= n then
+							tb.Text = fmt(cur)
+							return
+						end
+						if minVal ~= nil and n < minVal then
+							n = minVal
+						end
+						if maxVal ~= nil and n > maxVal then
+							n = maxVal
+						end
+						if not isFloat then
+							n = math.floor(n + 0.5)
+						end
+						cur = n
+						tb.Text = fmt(cur)
+						if onSet then
+							onSet(cur)
+						end
+					end)
+
+					return {
+						Get = function()
+							return cur
+						end,
+						Set = function(nv)
+							local n = tonumber(nv)
+							if n and n == n then
+								if minVal ~= nil and n < minVal then
+									n = minVal
+								end
+								if maxVal ~= nil and n > maxVal then
+									n = maxVal
+								end
+								if not isFloat then
+									n = math.floor(n + 0.5)
+								end
+								cur = n
+								pcall(function()
+									tb.Text = fmt(cur)
+								end)
+							end
+						end,
+					}
+				end
+
+				function api:CycleButton(lb, options, currentVal, onChange)
+					local rw = Th.mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22) }, bx)
+					Th.txt(rw, lb, 11, C.Mut, Enum.Font.GothamMedium, {
+						Size = UDim2.new(0.56, -4, 1, 0),
+						TextTruncate = Enum.TextTruncate.AtEnd,
+					})
+
+					local idx = 1
+					for i = 1, #options do
+						if options[i].value == currentVal then
+							idx = i
+							break
+						end
+					end
+
+					local bt = Th.mk("TextButton", {
+						AutoButtonColor = false,
+						BackgroundColor3 = C.ObjL,
+						BorderSizePixel = 0,
+						Font = Enum.Font.GothamBold,
+						Text = tostring(options[idx].display),
+						TextColor3 = C.Txt,
+						TextSize = 10.5,
+						AnchorPoint = Vector2.new(1, 0.5),
+						Position = UDim2.new(1, 0, 0.5, 0),
+						Size = UDim2.new(0.42, 0, 0, 20),
+					}, rw)
+					Th.cr(bt, 4)
+
+					bt.Activated:Connect(function()
+						idx = (idx % #options) + 1
+						local opt = options[idx]
+						bt.Text = tostring(opt.display)
+						if onChange then
+							onChange(opt.value)
+						end
+					end)
+
+					return {
+						Set = function(val)
+							for i = 1, #options do
+								if options[i].value == val then
+									idx = i
+									pcall(function()
+										bt.Text = tostring(options[i].display)
+									end)
+									break
+								end
+							end
+						end,
 					}
 				end
 
@@ -425,7 +609,7 @@ function Win.create()
 	G.UI.Screen = scr
 	G.UI.Main = main
 	G.UI.MobileBtn = mBtn
-	return { Screen = scr, MobileBtn = mBtn, mkTab = mkTab }
+	return { Screen = scr, MobileBtn = mBtn, mkTab = mkTab, SetPill = setPill }
 end
 
 return Win

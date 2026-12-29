@@ -6,6 +6,7 @@ local RS = game:GetService("ReplicatedStorage")
 local Http = game:GetService("HttpService")
 local TS = game:GetService("TweenService")
 local UIS = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 local TextService = game:GetService("TextService")
 local CoreGui = game:GetService("CoreGui")
 
@@ -69,6 +70,7 @@ G.Services = {
 	Http = Http,
 	TS = TS,
 	UIS = UIS,
+	GuiService = GuiService,
 	TextService = TextService,
 	CoreGui = CoreGui,
 }
@@ -91,8 +93,10 @@ G.Account = {
 }
 
 G.Const = {
+	VERSION = "2.0.0",
 	DEFAULT_URL = "",
 	CFG_FILE = "bss_sync_config.json",
+	LEGACY_MONITOR_CFG = "BSS-Monitor/config.json",
 	BUF_FILE = "bss_telemetry_buf_" .. UID .. ".json",
 	SYNC_SEC = 3600,
 	SNAP_SEC = 14400,
@@ -125,6 +129,7 @@ G.Live = {
 }
 
 G.UI = {}
+G.Monitor = {}
 
 G.Data = {
 	combo = {

@@ -1,6 +1,6 @@
 # HiveMind
 
-100% **read-only** Bee Swarm Simulator account sync & StatMonitor telemetry recorder for **Delta / Roblox** (Elerium + Lucide UI, zero external UI `HttpGet` dependencies, shared state in `_G.BlueHiveSync`).
+Bee Swarm Simulator account sync, StatMonitor telemetry recorder, and **opt-in VIP Private-Server Monitor** for **Delta / Roblox** (Elerium + Lucide UI, zero external module `HttpGet` dependencies, shared state in `_G.BlueHiveSync`).
 
 ## Quick Run (1-Line Loader)
 
@@ -9,32 +9,55 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/roja-projects-only/Hi
 ```
 
 - Always loads the latest built `main.lua` directly from GitHub Raw CDN (no paste limits, zero Vercel deploy usage).
-- **100% Read-Only:** Never calls `FireServer`, `InvokeServer`, equips, teleports, item commands, or function hooks.
-- **No Secrets Stored Here:** Your `Ingest URL`, `X-BSS-Key`, and optional `Discord Webhook URL` stay strictly on your device inside `bss_sync_config.json` (keyed automatically by `LP.UserId`).
+- **Read-Only Sync & Telemetry:** The account sync and StatMonitor pipeline never calls `FireServer`, `InvokeServer`, equips, teleports, item commands, or function hooks.
+- **Opt-In VIP Server Monitor:** Integrated natively in the **Monitor** tab (formerly standalone `BSS-Monitor`). Starts **PAUSED** by default (`autoStart = false`); when explicitly started in a private server you own, it checks player hive level requirements, runs `/kick` or `/ban` chat commands via `VirtualInputManager`, supports mobile webhook fallback with `@mention` + tap-to-copy commands, and sends moderation embeds to its own dedicated Discord webhook URL.
+- **No Secrets Stored Here:** Your `Ingest URL`, `X-BSS-Key`, StatMonitor webhook, Monitor webhook, Discord User ID, and whitelist stay strictly on your device inside `bss_sync_config.json`.
 
 ## Setup
 
 1. Run the loader above in Delta or any Roblox executor.
-2. Open the **Setup** tab:
-   - Enter your **Ingest URL** (`https://<your-dashboard>/api/ingest`)
-   - Enter your **X-BSS-Key**
-3. *(Optional)* Open the **Webhook** tab, paste a Discord webhook URL, and click **Send Test Graph** to verify PNG delivery.
-4. Click **Send Now** in **Sync** — auto-sync runs every 1 hour with hourly StatMonitor telemetry.
+2. **Sync / Webhook / Setup tabs:** Enter your **Ingest URL** (`https://<your-dashboard>/api/ingest`) and **X-BSS-Key**, plus an optional StatMonitor Discord webhook URL.
+3. **Monitor tab (VIP Server Hosts):**
+   - If you previously used standalone `BSS-Monitor`, existing settings in `BSS-Monitor/config.json` (rules, timing, whitelist, Monitor webhook URL, Discord User ID) are **auto-migrated** into `bss_sync_config.json` on first run.
+   - Monitor loads **PAUSED** (previewing live server hives without sending alerts or commands). Click **Start Monitor** (or toggle **Auto-Start on Load**) to begin enforcement.
+   - Configure rules, whitelist, and the separate **Monitor Webhook URL** inside the collapsible **Requirements & Timing**, **Whitelist**, and **Discord & Advanced** folders.
 
 - **PC Hide/Show:** `;` (Semicolon)
 - **Mobile / Delta:** Draggable floating toggle button (enabled by default on touchscreens)
+
+## `_G.BSSMonitor` Compatibility Aliases
+
+Existing runtime commands continue to work alongside `_G.BlueHiveSync`:
+
+```lua
+_G.BSSMonitor.start()                 -- Start VIP Monitor
+_G.BSSMonitor.stop()                  -- Stop VIP Monitor
+_G.BSSMonitor.toggle()                -- Toggle Monitor on/off
+_G.BSSMonitor.scan()                  -- Run scan cycle (or preview scan when paused)
+_G.BSSMonitor.status()                -- Get status table
+_G.BSSMonitor.ban("username")         -- Manual kick/ban
+_G.BSSMonitor.whitelist("username")   -- Add to whitelist (persisted)
+_G.BSSMonitor.unwhitelist("username") -- Remove from whitelist (persisted)
+_G.BSSMonitor.testChat()              -- Send test chat message
+_G.BSSMonitor.testWebhook()           -- Send test Monitor Discord alert
+_G.BSSMonitor.getLogs(20)             -- Read recent Monitor logs
+_G.BSSMonitor.cleanup()               -- Full teardown
+```
+
+Legacy `_G.BSSMonitorConfig` overrides placed before the `loadstring` are also supported (`MINIMUM_LEVEL`, `REQUIRED_PERCENT`, `WEBHOOK_URL`, `DISCORD_USER_ID`, `DRY_RUN`, `USE_KICK`, `AUTO_START`, `WHITELIST`, `MOBILE_MODE`, etc.). Saved values in `bss_sync_config.json` take precedence after initial setup.
 
 ## Folder Structure
 
 ```text
 src/
-├── init.lua                # Entrypoint, cleanup, background loops
-├── core/                   # state.lua (_G.BlueHiveSync), json.lua, config.lua
+├── init.lua                # Entrypoint, cleanup, _G.BSSMonitor compat facade, background loops
+├── core/                   # state.lua (_G.BlueHiveSync), json.lua, config.lua (+ legacy migration)
 ├── readers/                # stats.lua, world.lua, buffs.lua, telemetry.lua
 ├── network/                # sync.lua (ingest, test graph, local export)
-└── ui/                     # theme.lua, notify.lua, window.lua, tabs.lua
+├── monitor/                # logger.lua, scanner.lua, chat.lua, webhook.lua, engine.lua
+└── ui/                     # theme.lua, notify.lua, window.lua, tabs.lua, monitor_tab.lua
 scripts/
-└── build.mjs               # Zero-dependency bundler + syntax/vararg/read-only/privacy validator
+└── build.mjs               # Zero-dependency bundler + syntax/vararg/remote/privacy validator
 main.lua                    # Built standalone output served by GitHub Raw CDN
 ```
 
