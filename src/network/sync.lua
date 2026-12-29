@@ -1,0 +1,300 @@
+-- network/sync.lua — POST /api/ingest, Send Test Graph, and Save Local .json.
+local G = _G.BlueHiveSync
+local U = G.Util
+local Env = G.Env
+local ST = G.State
+local cfg = G.Config
+local LP = G.Account.LP
+local BADGE = G.Account.BADGE
+local T = G.Telemetry
+
+local N = {}
+
+local function syncInputs()
+	local UI = G.UI
+	if UI.urlIn then
+		cfg.url = U.trim(UI.urlIn.Get())
+	end
+	if UI.keyIn then
+		cfg.keys[G.Account.UID] = U.trim(UI.keyIn.Get())
+	end
+	if UI.hookIn then
+		cfg.webhooks[G.Account.UID] = U.trim(UI.hookIn.Get())
+	end
+	G.SaveConfig()
+end
+
+function N.setStatus(msg, col, toastKind)
+	if G.UI.stat then
+		G.UI.stat.Set(msg, col or G.Theme.C.Txt)
+	end
+	if toastKind and G.Notify then
+		G.Notify("Blue Hive Sync", msg, toastKind)
+	end
+end
+
+function N.doSync(reason)
+	if ST.sending or not ST.alive then
+		return
+	end
+	syncInputs()
+
+	local C = G.Theme.C
+	local UI = G.UI
+	local url = U.trim(cfg.url)
+	local key = G.GetKey()
+	if url == "" or key == "" then
+		N.setStatus("Set URL & X-BSS-Key in Setup", C.Gold, "warn")
+		if UI.setTab then
+			UI.setTab.Select()
+		end
+		return
+	end
+	if not Env.httpReq then
+		N.setStatus("Executor lacks request() API", C.Red, "err")
+		return
+	end
+
+	ST.sending = true
+	if UI.sendBtn then
+		UI.sendBtn.SetText("Sending...")
+	end
+	if reason == "auto" then
+		N.setStatus("Auto-syncing snapshot + graph...", C.Sky)
+	else
+		N.setStatus("Reading live hive...", C.Sky)
+	end
+
+	local body, err = T.buildPayload(true)
+	if not body then
+		ST.sending = false
+		if UI.sendBtn then
+			UI.sendBtn.SetText("Send Now")
+		end
+		N.setStatus("Read failed: " .. tostring(err), C.Red, "err")
+		return
+	end
+
+	local ok = false
+	local msg = "Network error"
+	local col = C.Red
+	local kind = "err"
+	local waits = { 0, 5, 15 }
+
+	for i = 1, #waits do
+		if not ST.alive then
+			break
+		end
+		local w = waits[i]
+		if w > 0 then
+			N.setStatus("Retry " .. i .. "/3 in " .. w .. "s...", C.Gold)
+			Env.tWait(w)
+		end
+
+		local okC, res = pcall(Env.httpReq, {
+			Url = url,
+			Method = "POST",
+			Headers = {
+				["Content-Type"] = "application/json",
+				["X-BSS-Key"] = key,
+			},
+			Body = body,
+		})
+
+		if not okC or type(res) ~= "table" then
+			msg = "Network/request failed"
+		else
+			local code = tonumber(res.StatusCode or res.statusCode or res.Status or 0) or 0
+			local p = U.dec(res.Body or res.body or "")
+			if code == 200 or code == 208 then
+				ok = true
+				local gid = p and p.graphLogId
+				local dok = p and p.discordSent
+				local dcSuffix = dok and " -> DC" or ""
+				if code == 208 then
+					if gid then
+						msg = "Up to date · G#" .. tostring(gid) .. dcSuffix
+					else
+						msg = "Up to date (208)"
+					end
+					col = C.Sky
+					kind = "info"
+				else
+					local ch = (p and tonumber(p.changes)) or 0
+					local gSuffix = gid and (" · G#" .. tostring(gid)) or ""
+					msg = string.format("Synced · %d chg%s%s", ch, gSuffix, dcSuffix)
+					col = C.Grn
+					kind = "ok"
+				end
+				if UI.hStat then
+					if p and p.discordError then
+						UI.hStat.Set("Discord err: " .. tostring(p.discordError):sub(1, 56), C.Red)
+					elseif dok then
+						UI.hStat.Set("Last graph posted to Discord!", C.Grn)
+					end
+				end
+				break
+			elseif code == 401 then
+				msg = "Bad X-BSS-Key (401)"
+				break
+			elseif code == 403 then
+				msg = "Wrong key for account (403)"
+				break
+			elseif code == 413 or code == 422 then
+				msg = tostring((p and p.error) or ("HTTP " .. code)):sub(1, 44)
+				break
+			elseif code >= 500 then
+				msg = "Server error (" .. code .. ")"
+			else
+				msg = "HTTP " .. code
+				break
+			end
+		end
+	end
+
+	if ok then
+		ST.lastSent = os.date("%H:%M")
+		ST.nextAt = os.time() + G.Const.SYNC_SEC
+		if G.Buffer and (reason == "auto" or (os.time() - G.Buffer.windowStart >= 3300)) then
+			T.resetBuf(true)
+		end
+	elseif reason == "auto" then
+		ST.nextAt = os.time() + 900
+	end
+
+	ST.sending = false
+	if UI.sendBtn then
+		UI.sendBtn.SetText("Send Now")
+	end
+	local showToast = (reason == "manual" or not ok)
+	N.setStatus(msg, col, showToast and kind or nil)
+	if G.UI.UpdateLabels then
+		G.UI.UpdateLabels()
+	end
+end
+
+function N.doTest()
+	if ST.testing or not ST.alive then
+		return
+	end
+	syncInputs()
+
+	local C = G.Theme.C
+	local UI = G.UI
+	local url = U.trim(cfg.url)
+	local key = G.GetKey()
+	if url == "" or key == "" then
+		if UI.hStat then
+			UI.hStat.Set("Set URL & Key in Setup first.", C.Gold)
+		end
+		if G.Notify then
+			G.Notify("Setup Required", "Enter URL & X-BSS-Key in Setup.", "warn")
+		end
+		if UI.setTab then
+			UI.setTab.Select()
+		end
+		return
+	end
+	if not Env.httpReq then
+		if UI.hStat then
+			UI.hStat.Set("Executor lacks request() API.", C.Red)
+		end
+		return
+	end
+
+	ST.testing = true
+	if UI.testBtn then
+		UI.testBtn.SetText("Rendering & Sending...")
+	end
+	if UI.hStat then
+		UI.hStat.Set("Rendering StatMonitor PNG...", C.Sky)
+	end
+
+	local pl = {
+		action = "test_graph",
+		accountUserId = LP.UserId,
+		username = LP.Name,
+		accountLabel = BADGE,
+		executor = U.exec(),
+	}
+	local h = G.GetWebhook()
+	if h ~= "" then
+		pl.discordWebhook = h
+	end
+	if G.Buffer and (os.time() - G.Buffer.windowStart >= 120) then
+		pl.hourlyTelemetry = T.buildTelemetry(true)
+	end
+
+	local okC, res = pcall(Env.httpReq, {
+		Url = url,
+		Method = "POST",
+		Headers = {
+			["Content-Type"] = "application/json",
+			["X-BSS-Key"] = key,
+		},
+		Body = U.enc(pl),
+	})
+
+	ST.testing = false
+	if UI.testBtn then
+		UI.testBtn.SetText("Send Test Graph")
+	end
+
+	if not okC or type(res) ~= "table" then
+		if UI.hStat then
+			UI.hStat.Set("Request failed.", C.Red)
+		end
+		if G.Notify then
+			G.Notify("Test Graph Failed", "Network error.", "err")
+		end
+		return
+	end
+
+	local code = tonumber(res.StatusCode or res.statusCode or res.Status or 0) or 0
+	local p = U.dec(res.Body or res.body or "")
+	if code == 200 and p and p.discordSent then
+		local mode = p.usedSample and "sample" or "live"
+		local sizeStr = ""
+		if p.imageBytes then
+			sizeStr = string.format(" (%d KB)", math.floor(p.imageBytes / 1024))
+		end
+		local label = mode .. sizeStr
+		if UI.hStat then
+			UI.hStat.Set("Sent " .. label .. " to Discord!", C.Grn)
+		end
+		if G.Notify then
+			G.Notify("Test Graph Sent", "Check Discord for the " .. label .. " PNG.", "ok")
+		end
+	else
+		local e = tostring((p and p.error) or ("HTTP " .. code))
+		if UI.hStat then
+			UI.hStat.Set("Failed: " .. e:sub(1, 58), C.Red)
+		end
+		if G.Notify then
+			G.Notify("Test Graph Failed", e, "err")
+		end
+	end
+end
+
+function N.doLocal()
+	local C = G.Theme.C
+	if type(writefile) ~= "function" then
+		N.setStatus("Executor lacks writefile()", C.Red, "err")
+		return
+	end
+	local b, err = T.buildPayload(true)
+	if not b then
+		N.setStatus("Save failed: " .. tostring(err), C.Red, "err")
+		return
+	end
+	local name = "atlas_snapshot_" .. os.date("%Y%m%d-%H%M%S") .. ".json"
+	local ok = pcall(writefile, name, b)
+	if ok then
+		N.setStatus("Saved " .. name, C.Grn, "ok")
+	else
+		N.setStatus("writefile failed", C.Red, "err")
+	end
+end
+
+G.Network = N
+return N

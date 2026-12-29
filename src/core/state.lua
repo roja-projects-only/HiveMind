@@ -1,0 +1,188 @@
+-- core/state.lua — Shared _G.BlueHiveSync state, services, executor shims, and BSS constants.
+local G = _G.BlueHiveSync
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local Http = game:GetService("HttpService")
+local TS = game:GetService("TweenService")
+local UIS = game:GetService("UserInputService")
+local TextService = game:GetService("TextService")
+local CoreGui = game:GetService("CoreGui")
+
+local LP = Players.LocalPlayer
+local UID = tostring(LP.UserId)
+local BADGE = "HiveMind"
+
+local httpReq = request
+	or http_request
+	or (http and http.request)
+	or (syn and syn.request)
+	or (fluxus and fluxus.request)
+
+local getUpval = (debug and debug.getupvalue) or getupvalue
+
+local function fallbackClamp(v, lo, hi)
+	if v < lo then
+		return lo
+	end
+	if v > hi then
+		return hi
+	end
+	return v
+end
+
+local function fallbackClear(t)
+	for k in pairs(t) do
+		t[k] = nil
+	end
+end
+
+local function fallbackWait(s)
+	return wait(s or 0)
+end
+
+local function fallbackSpawn(fn, ...)
+	local args = { ... }
+	local co = coroutine.create(function()
+		fn(unpack(args))
+	end)
+	local ok, err = coroutine.resume(co)
+	if not ok then
+		warn("[Blue Hive Sync] spawn error: " .. tostring(err))
+	end
+end
+
+local function fallbackDelay(sec, fn)
+	if type(delay) == "function" then
+		delay(sec, fn)
+	else
+		fallbackSpawn(function()
+			fallbackWait(sec)
+			fn()
+		end)
+	end
+end
+
+G.Services = {
+	Players = Players,
+	RS = RS,
+	Http = Http,
+	TS = TS,
+	UIS = UIS,
+	TextService = TextService,
+	CoreGui = CoreGui,
+}
+
+G.Env = {
+	httpReq = httpReq,
+	getUpval = getUpval,
+	clamp = math.clamp or fallbackClamp,
+	tClear = (table and table.clear) or fallbackClear,
+	tWait = (task and task.wait) or fallbackWait,
+	tSpawn = (task and task.spawn) or fallbackSpawn,
+	tDelay = (task and task.delay) or fallbackDelay,
+	isTouch = UIS.TouchEnabled and not UIS.KeyboardEnabled,
+}
+
+G.Account = {
+	LP = LP,
+	UID = UID,
+	BADGE = BADGE,
+}
+
+G.Const = {
+	DEFAULT_URL = "",
+	CFG_FILE = "bss_sync_config.json",
+	BUF_FILE = "bss_telemetry_buf_" .. UID .. ".json",
+	SYNC_SEC = 3600,
+	BUFF_SEC = 6,
+	HONEY_SEC = 60,
+}
+
+G.State = {
+	alive = true,
+	conns = {},
+	sending = false,
+	testing = false,
+	nextAt = os.time() + G.Const.SYNC_SEC,
+	lastSent = "Never",
+	cleaned = false,
+}
+
+G.Live = {
+	state = 0,
+	field = "—",
+	bag = 0,
+	blessing = 0,
+	bloat = 0,
+	tide = 0,
+	estHph = 0,
+	n = { com = 0, mot = 0, sat = 0, ref = 0, inv = 0 },
+}
+
+G.UI = {}
+
+G.Data = {
+	combo = {
+		haste = "Haste",
+		redboost = "Red Boost",
+		blueboost = "Blue Boost",
+		whiteboost = "White Boost",
+		focus = "Focus",
+		bombcombo = "Bomb Combo",
+		balloonaura = "Balloon Aura",
+		clock = "Wealth Clock",
+		inspire = "Inspire",
+		pollenmark = "Pollen Mark",
+		honeymark = "Honey Mark",
+		reindeerfetch = "Reindeer Guidance",
+		blessing = "Balloon Blessing",
+		mondo = "Mondo Chick Blessing",
+	},
+	bool = {
+		melody = "Melody",
+		jbshare = "Jelly Bean Sharing Bonus",
+		babylove = "Baby Love",
+		festivemark = "Festive Mark",
+		popstar = "Pop Star Aura",
+	},
+	bears = {
+		"Brown Bear Morph",
+		"Black Bear Morph",
+		"Polar Bear Morph",
+		"Panda Bear Morph",
+		"Gummy Bear Morph",
+		"Mother Bear Morph",
+		"Science Bear Morph",
+	},
+	nectars = {
+		comforting = "Comforting Nectar",
+		motivating = "Motivating Nectar",
+		satisfying = "Satisfying Nectar",
+		refreshing = "Refreshing Nectar",
+		invigorating = "Invigorating Nectar",
+	},
+	nFields = {
+		Comforting = { "Dandelion Field", "Bamboo Field", "Pine Tree Forest" },
+		Motivating = { "Mushroom Field", "Spider Field", "Strawberry Field", "Rose Field", "Stump Field" },
+		Satisfying = { "Sunflower Field", "Pineapple Patch", "Pumpkin Patch" },
+		Refreshing = { "Blue Flower Field", "Strawberry Field", "Coconut Field" },
+		Invigorating = { "Clover Field", "Cactus Field", "Mountain Top Field", "Pepper Patch" },
+	},
+	boss = {
+		["King Beetle"] = true,
+		["Tunnel Bear"] = true,
+		["Coconut Crab"] = true,
+		["Stump Snail"] = true,
+		["Mondo Chick"] = true,
+		["Stick Bug"] = true,
+		["Commando Chick"] = true,
+	},
+	vic = {
+		["Vicious Bee"] = true,
+		["Gifted Vicious Bee"] = true,
+	},
+	zones = {},
+}
+
+return G

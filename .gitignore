@@ -1,0 +1,6 @@
+node_modules/
+.DS_Store
+*.log
+bss_sync_config.json
+bss_telemetry_buf_*.json
+atlas_snapshot_*.json

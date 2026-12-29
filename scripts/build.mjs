@@ -1,0 +1,270 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const ROOT_DIR = path.resolve(__dirname, "..");
+export const SRC_DIR = path.join(ROOT_DIR, "src");
+export const OUT_FILE = path.join(ROOT_DIR, "main.lua");
+
+export const MODULE_ORDER = [
+  "core/state",
+  "core/json",
+  "core/config",
+  "readers/stats",
+  "readers/world",
+  "readers/buffs",
+  "readers/telemetry",
+  "network/sync",
+  "ui/theme",
+  "ui/notify",
+  "ui/window",
+  "ui/tabs",
+  "init",
+];
+
+export function validateLuaBundle(src) {
+  const errors = [];
+  let codeOnly = "";
+  let i = 0;
+  let line = 1;
+  const tokens = [];
+
+  while (i < src.length) {
+    const c = src[i];
+    if (c === "\n") {
+      line++;
+      codeOnly += "\n";
+      i++;
+      continue;
+    }
+    if (c === "-" && src[i + 1] === "-") {
+      const m = src.slice(i + 2).match(/^\[(=*)\[/);
+      if (m) {
+        const close = "]" + m[1] + "]";
+        const end = src.indexOf(close, i + 2 + m[0].length);
+        const chunk = end === -1 ? src.slice(i) : src.slice(i, end + close.length);
+        const nlCount = (chunk.match(/\n/g) || []).length;
+        line += nlCount;
+        codeOnly += "\n".repeat(nlCount);
+        i = end === -1 ? src.length : end + close.length;
+        continue;
+      }
+      const nl = src.indexOf("\n", i);
+      const comment = nl === -1 ? src.slice(i) : src.slice(i, nl);
+      if (/^--\s*!(?:nocheck|strict|nonstrict|native)\b/.test(comment)) {
+        errors.push(`Forbidden Luau directive at line ${line}: ${comment}`);
+      }
+      i = nl === -1 ? src.length : nl;
+      continue;
+    }
+    if (c === "[") {
+      const m = src.slice(i).match(/^\[(=*)\[/);
+      if (m) {
+        const close = "]" + m[1] + "]";
+        const end = src.indexOf(close, i + m[0].length);
+        const chunk = end === -1 ? src.slice(i) : src.slice(i, end + close.length);
+        const nlCount = (chunk.match(/\n/g) || []).length;
+        line += nlCount;
+        codeOnly += "\n".repeat(nlCount);
+        i = end === -1 ? src.length : end + close.length;
+        tokens.push({ t: "str", line });
+        continue;
+      }
+    }
+    if (c === '"' || c === "'") {
+      const q = c;
+      const startLine = line;
+      i++;
+      while (i < src.length && src[i] !== q) {
+        if (src[i] === "\\") i += 2;
+        else {
+          if (src[i] === "\n") line++;
+          i++;
+        }
+      }
+      if (i >= src.length) {
+        errors.push(`Unterminated string at line ${startLine}`);
+        break;
+      }
+      i++;
+      tokens.push({ t: "str", line: startLine });
+      codeOnly += '""';
+      continue;
+    }
+    if (/[A-Za-z_]/.test(c)) {
+      let j = i;
+      while (j < src.length && /[A-Za-z0-9_]/.test(src[j])) j++;
+      const word = src.slice(i, j);
+      tokens.push({ t: "id", v: word, line });
+      codeOnly += word;
+      i = j;
+      continue;
+    }
+    tokens.push({ t: "p", v: c, line });
+    codeOnly += c;
+    i++;
+  }
+
+  // Forbidden Luau-only constructs
+  if (/(^|[;\n])\s*const\s+/m.test(codeOnly)) {
+    errors.push("Forbidden Luau keyword `const` detected.");
+  }
+  if (/(^|[;\n])\s*export\s+type\b/m.test(codeOnly)) {
+    errors.push("Forbidden Luau `export type` detected.");
+  }
+  if (/[+\-*/%]=(?!=)/.test(codeOnly)) {
+    errors.push("Forbidden Luau compound assignment (+=, -=, *=, /=, %=) detected.");
+  }
+
+  // Unsafe multi-return select(...) passed directly into Roblox Instance lookup APIs
+  if (/(?:FindFirstChild|WaitForChild)\s*\(\s*select\s*\(/.test(codeOnly)) {
+    errors.push("Unsafe FindFirstChild/WaitForChild(select(...)) detected — capture single value first!");
+  }
+
+  // Read-only safety check
+  const forbiddenCalls = /ItemPackageEvent|PlayerActivesCommand|:Equip\(|TeleportService|FireServer|InvokeServer/;
+  const hit = src.match(forbiddenCalls);
+  if (hit) {
+    errors.push(`Forbidden state-changing API detected: ${hit[0]}`);
+  }
+
+  // Public-repo privacy leak check
+  const privateLeak = /private-bss|3108464687|3397552493|a210w|a21_0w|discord\.com\/api\/webhooks\//i;
+  const leakHit = src.match(privateLeak);
+  if (leakHit) {
+    errors.push(`Private identifier/URL detected in public bundle: ${leakHit[0]}`);
+  }
+
+  // Balanced delimiters & Lua block keywords
+  const stack = [];
+  let paren = 0;
+  let brace = 0;
+  let bracket = 0;
+  for (let k = 0; k < tokens.length; k++) {
+    const tk = tokens[k];
+    if (tk.t === "p") {
+      if (tk.v === "(") paren++;
+      else if (tk.v === ")") paren--;
+      else if (tk.v === "{") brace++;
+      else if (tk.v === "}") brace--;
+      else if (tk.v === "[") bracket++;
+      else if (tk.v === "]") bracket--;
+      continue;
+    }
+    if (tk.t !== "id") continue;
+    const prev = tokens[k - 1];
+    if (prev && prev.t === "p" && (prev.v === "." || prev.v === ":")) continue;
+    const v = tk.v;
+    if (v === "function" || v === "if" || v === "for" || v === "while" || v === "do" || v === "repeat") {
+      if (
+        v === "do" &&
+        stack.length > 0 &&
+        (stack[stack.length - 1].v === "for" || stack[stack.length - 1].v === "while") &&
+        !stack[stack.length - 1].hasDo
+      ) {
+        stack[stack.length - 1].hasDo = true;
+        continue;
+      }
+      stack.push({ v, line: tk.line });
+    } else if (v === "end" || v === "until") {
+      if (stack.length === 0) errors.push(`Extra '${v}' at line ${tk.line}`);
+      else stack.pop();
+    }
+  }
+
+  if (paren !== 0) errors.push(`Unbalanced parentheses: ${paren}`);
+  if (brace !== 0) errors.push(`Unbalanced braces: ${brace}`);
+  if (bracket !== 0) errors.push(`Unbalanced brackets: ${bracket}`);
+  if (stack.length > 0) {
+    errors.push(`Unclosed blocks: ${stack.map((s) => `${s.v}@L${s.line}`).join(", ")}`);
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    bytes: Buffer.byteLength(src, "utf8"),
+    lines: src.split(/\r?\n/).length,
+  };
+}
+
+export function buildLuaBundle({ writeOutputs = true } = {}) {
+  const parts = [];
+  parts.push(
+    [
+      "-- HiveMind — Read-Only BSS Sync & StatMonitor Recorder (auto-built from src/)",
+      '-- Loader: loadstring(game:HttpGet("https://raw.githubusercontent.com/roja-projects-only/HiveMind/main/main.lua"))()',
+      "-- 100% READ-ONLY · Universal Lua 5.1 / Delta / Roblox · Shared state in _G.BlueHiveSync",
+      "",
+      'if _G.BlueHiveSync and type(_G.BlueHiveSync.Cleanup) == "function" then',
+      "\tpcall(_G.BlueHiveSync.Cleanup)",
+      "end",
+      "if _G.__BssHiveSyncCleanup then",
+      "\tpcall(_G.__BssHiveSyncCleanup)",
+      "\t_G.__BssHiveSyncCleanup = nil",
+      "end",
+      "",
+      "_G.BlueHiveSync = { _mods = {}, _cache = {} }",
+      "function _G.BlueHiveSync.Require(name)",
+      "\tlocal G = _G.BlueHiveSync",
+      "\tif G._cache[name] ~= nil then",
+      "\t\treturn G._cache[name]",
+      "\tend",
+      "\tlocal fn = G._mods[name]",
+      '\tif type(fn) ~= "function" then',
+      '\t\terror("[HiveMind] Missing module: " .. tostring(name))',
+      "\tend",
+      "\tlocal res = fn()",
+      "\tif res == nil then",
+      "\t\tres = true",
+      "\tend",
+      "\tG._cache[name] = res",
+      "\treturn res",
+      "end",
+      "",
+    ].join("\n")
+  );
+
+  for (const modName of MODULE_ORDER) {
+    const filePath = path.join(SRC_DIR, `${modName}.lua`);
+    if (!fs.existsSync(filePath)) {
+      throw new Error(`Missing Lua module: ${filePath}`);
+    }
+    const content = fs.readFileSync(filePath, "utf8").replace(/\r\n/g, "\n").trimEnd();
+    parts.push(
+      [
+        `-- >>> module: ${modName}.lua`,
+        `_G.BlueHiveSync._mods["${modName}"] = function()`,
+        content
+          .split("\n")
+          .map((l) => (l.length > 0 ? `\t${l}` : ""))
+          .join("\n"),
+        "end",
+        "",
+      ].join("\n")
+    );
+  }
+
+  parts.push('_G.BlueHiveSync.Require("init")\n');
+  const bundle = parts.join("\n");
+
+  const check = validateLuaBundle(bundle);
+  if (!check.ok) {
+    throw new Error(`Lua bundle validation failed:\n- ${check.errors.join("\n- ")}`);
+  }
+
+  if (writeOutputs) {
+    fs.writeFileSync(OUT_FILE, bundle, "utf8");
+  }
+
+  return { bundle, check, moduleCount: MODULE_ORDER.length };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const { check, moduleCount } = buildLuaBundle({ writeOutputs: true });
+  console.log(
+    `[HiveMind build] Built ${moduleCount} modules -> main.lua (${check.lines} lines, ${(
+      check.bytes / 1024
+    ).toFixed(1)} KB) — syntax, vararg, read-only & privacy checks OK.`
+  );
+}
