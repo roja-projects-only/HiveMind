@@ -21,6 +21,7 @@ local MonScanner = G.Require("monitor/scanner")
 local MonChat = G.Require("monitor/chat")
 local MonWebhook = G.Require("monitor/webhook")
 local MonEngine = G.Require("monitor/engine")
+local MonLag = G.Require("monitor/lag")
 
 -- UI
 G.Require("ui/theme")
@@ -68,6 +69,7 @@ _G.BSSMonitor = {
 	Monitor = MonEngine,
 	MonitorState = G.Monitor.State,
 	Logger = MonLogger,
+	Lag = MonLag,
 	start = function()
 		return MonEngine.Start()
 	end,
@@ -138,6 +140,18 @@ _G.BSSMonitor = {
 		if G.UI.UpdateMonitor then
 			pcall(G.UI.UpdateMonitor)
 		end
+	end,
+	lagStatus = function()
+		return MonLag.GetSnapshot()
+	end,
+	testLagAlert = function()
+		return MonLag.SendTestAlert()
+	end,
+	resetServer = function()
+		return MonLag.ResetServer(true)
+	end,
+	kickAll = function()
+		return MonLag.ResetServer(false)
 	end,
 	cleanup = cleanup,
 	version = G.Const.VERSION,
@@ -211,6 +225,9 @@ Env.tSpawn(function()
 
 	local nextBuff = os.clock() + Const.BUFF_SEC
 	local nextHoney = os.clock() + Const.HONEY_SEC
+	local nextLag = os.clock() + 5
+
+	pcall(MonLag.Tick)
 
 	while ST.alive do
 		Env.tWait(1)
@@ -226,6 +243,12 @@ Env.tSpawn(function()
 			nextHoney = c + Const.HONEY_SEC
 			pcall(Tele.sampleHoney)
 		end
+		local lagTicked = false
+		if c >= nextLag then
+			nextLag = c + 5
+			pcall(MonLag.Tick)
+			lagTicked = true
+		end
 		if cfg.autoEnabled and not ST.sending and os.time() >= ST.nextAt then
 			if U.trim(cfg.url) ~= "" and G.GetKey() ~= "" then
 				Env.tSpawn(function()
@@ -238,7 +261,7 @@ Env.tSpawn(function()
 		if G.UI.UpdateLabels then
 			G.UI.UpdateLabels()
 		end
-		if G.UI.UpdateMonitor and needsMonitorCountdown() then
+		if G.UI.UpdateMonitor and (lagTicked or needsMonitorCountdown()) then
 			pcall(G.UI.UpdateMonitor)
 		end
 	end

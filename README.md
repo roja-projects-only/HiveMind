@@ -40,6 +40,10 @@ _G.BSSMonitor.whitelist("username")   -- Add to whitelist (persisted)
 _G.BSSMonitor.unwhitelist("username") -- Remove from whitelist (persisted)
 _G.BSSMonitor.testChat()              -- Send test chat message
 _G.BSSMonitor.testWebhook()           -- Send test Monitor Discord alert
+_G.BSSMonitor.lagStatus()             -- Get live ping, PhysFPS & uptime snapshot
+_G.BSSMonitor.testLagAlert()          -- Send 3 separate test lag pings to Discord
+_G.BSSMonitor.kickAll()               -- Kick everyone (stay in server)
+_G.BSSMonitor.resetServer()           -- Kick everyone and leave to reset VIP server
 _G.BSSMonitor.getLogs(20)             -- Read recent Monitor logs
 _G.BSSMonitor.cleanup()               -- Full teardown
 ```
@@ -54,7 +58,7 @@ src/
 ├── core/                   # state.lua (_G.BlueHiveSync), json.lua, config.lua (+ legacy migration)
 ├── readers/                # stats.lua, world.lua, buffs.lua, telemetry.lua
 ├── network/                # sync.lua (ingest, test graph, local export)
-├── monitor/                # logger.lua, scanner.lua, chat.lua, webhook.lua, engine.lua
+├── monitor/                # logger.lua, scanner.lua, chat.lua, webhook.lua, engine.lua, lag.lua
 └── ui/                     # theme.lua, notify.lua, window.lua, tabs.lua, monitor_tab.lua
 scripts/
 └── build.mjs               # Zero-dependency bundler + syntax/vararg/remote/privacy validator

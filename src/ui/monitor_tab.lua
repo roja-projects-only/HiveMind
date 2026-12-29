@@ -47,6 +47,7 @@ function MonitorTab.build(win)
 	local Logger = G.Monitor.Logger
 	local Chat = G.Monitor.Chat
 	local Hook = G.Monitor.Webhook
+	local Lag = G.Monitor.Lag
 
 	UI.monTab = win.mkTab("Monitor", ICO.Mon)
 
@@ -120,6 +121,88 @@ function MonitorTab.build(win)
 		end
 		if ok then
 			manualIn.Set("")
+		end
+	end, C.Red)
+
+	-- Collapsible: Lag Detector & Server Reset
+	local fLag = UI.monTab.Folder("Lag & Reset (—)", true, false)
+	local lagLbl = fLag:Label("Ping: — · PhysFPS: — · Up: —", C.Mut)
+	fLag:Switch("Lag Detector (3x Ping)", mcfg.lagDetectEnabled, function(v)
+		mcfg.lagDetectEnabled = v
+		G.SaveConfig()
+		if UI.UpdateMonitor then UI.UpdateMonitor() end
+	end, "Pings Discord 3 separate times when server lag stays above threshold.")
+	fLag:NumberInput("Max Ping (ms)", mcfg.lagPingThreshold, 100, 5000, false, function(n)
+		mcfg.lagPingThreshold = n
+		G.SaveConfig()
+	end)
+	fLag:NumberInput("Min PhysFPS (0=off)", mcfg.lagFpsThreshold, 0, 55, false, function(n)
+		mcfg.lagFpsThreshold = n
+		G.SaveConfig()
+	end)
+	fLag:NumberInput("Sustained Lag (s)", mcfg.lagDuration, 5, 120, false, function(n)
+		mcfg.lagDuration = n
+		G.SaveConfig()
+	end)
+	fLag:NumberInput("Alert Cooldown (s)", mcfg.lagCooldown, 60, 3600, false, function(n)
+		mcfg.lagCooldown = n
+		G.SaveConfig()
+	end)
+	fLag:Button("Test Lag Alert (3x)", function()
+		local ok, msg = Lag.SendTestAlert()
+		if G.Notify then
+			G.Notify("Lag Alert Test", msg, ok and "ok" or "err")
+		end
+	end, C.Acc)
+
+	local resetBtn
+	local function defaultResetLabel()
+		if mcfg.autoLeaveOnReset then
+			return "Kick All & Reset Server"
+		end
+		return "Kick Everyone (No Leave)"
+	end
+
+	fLag:Switch("Auto-Leave After Kick All", mcfg.autoLeaveOnReset, function(v)
+		mcfg.autoLeaveOnReset = v
+		G.SaveConfig()
+		if resetBtn then
+			resetBtn.SetText(defaultResetLabel())
+		end
+	end, "Disconnects your client after kicking everyone so Roblox resets the VIP server.")
+	fLag:Switch("Announce Reset in Chat", mcfg.announceResetInChat, function(v)
+		mcfg.announceResetInChat = v
+		G.SaveConfig()
+	end, "Warns players in chat before kicking everyone to reset the server.")
+
+	local resetArmed = false
+	local resetToken = 0
+	resetBtn = fLag:Button(defaultResetLabel(), function()
+		if not resetArmed then
+			resetArmed = true
+			resetToken = resetToken + 1
+			local myToken = resetToken
+			resetBtn.SetText("Tap Again to Confirm")
+			resetBtn.SetColor(C.Gold, Color3.fromRGB(16, 20, 28))
+			if G.Notify then
+				G.Notify("Confirm Server Reset", "Tap again within 5s to kick everyone.", "warn")
+			end
+			Env.tDelay(5, function()
+				if resetArmed and resetToken == myToken then
+					resetArmed = false
+					resetBtn.SetText(defaultResetLabel())
+					resetBtn.SetColor(C.Red, Color3.new(1, 1, 1))
+				end
+			end)
+			return
+		end
+		resetArmed = false
+		resetToken = resetToken + 1
+		resetBtn.SetText(defaultResetLabel())
+		resetBtn.SetColor(C.Red, Color3.new(1, 1, 1))
+		local ok, msg = Lag.ResetServer()
+		if G.Notify then
+			G.Notify("Server Reset", msg, ok and "warn" or "err")
 		end
 	end, C.Red)
 
@@ -536,6 +619,19 @@ function MonitorTab.build(win)
 			refreshPlayers()
 			refreshBanned()
 			refreshLogs()
+
+			if Lag then
+				local snap = Lag.GetSnapshot()
+				fLag:SetTitle(string.format("Lag & Reset (%dms)", snap.pingMs))
+				local lagCol = C.Mut
+				if snap.isLagging then
+					lagCol = C.Red
+				elseif snap.pingMs >= ((mcfg.lagPingThreshold or 500) * 0.75) then
+					lagCol = C.Gold
+				end
+				local extra = snap.isResetting and " · RESETTING" or (snap.isLagging and (" · LAG " .. tostring(snap.sustainedSec) .. "s") or "")
+				lagLbl.Set(string.format("Ping: %dms · PhysFPS: %d · Up: %s%s", snap.pingMs, snap.physFps, snap.uptimeStr, extra), lagCol)
+			end
 		end)
 		updating = false
 	end

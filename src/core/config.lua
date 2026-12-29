@@ -35,6 +35,13 @@ local function defaultMonitor()
 		mobileRenotifyInterval = 300,
 		mobileMode = "auto",
 		logLevel = "WARN",
+		lagDetectEnabled = false,
+		lagPingThreshold = 500,
+		lagFpsThreshold = 0,
+		lagDuration = 20,
+		lagCooldown = 600,
+		autoLeaveOnReset = true,
+		announceResetInChat = true,
 	}
 end
 
@@ -203,6 +210,41 @@ function G.ApplyMonitorTable(tbl)
 			m.logLevel = up
 		end
 	end
+
+	v, has = pick(tbl, "lagDetectEnabled", "LAG_DETECT_ENABLED")
+	if has and type(v) == "boolean" then
+		m.lagDetectEnabled = v
+	end
+
+	v, has = pick(tbl, "lagPingThreshold", "LAG_PING_THRESHOLD")
+	if has then
+		m.lagPingThreshold = clampInt(v, 100, 5000, m.lagPingThreshold)
+	end
+
+	v, has = pick(tbl, "lagFpsThreshold", "LAG_FPS_THRESHOLD")
+	if has then
+		m.lagFpsThreshold = clampInt(v, 0, 55, m.lagFpsThreshold)
+	end
+
+	v, has = pick(tbl, "lagDuration", "LAG_DURATION")
+	if has then
+		m.lagDuration = clampInt(v, 5, 120, m.lagDuration)
+	end
+
+	v, has = pick(tbl, "lagCooldown", "LAG_COOLDOWN")
+	if has then
+		m.lagCooldown = clampInt(v, 60, 3600, m.lagCooldown)
+	end
+
+	v, has = pick(tbl, "autoLeaveOnReset", "AUTO_LEAVE_ON_RESET")
+	if has and type(v) == "boolean" then
+		m.autoLeaveOnReset = v
+	end
+
+	v, has = pick(tbl, "announceResetInChat", "ANNOUNCE_RESET_IN_CHAT")
+	if has and type(v) == "boolean" then
+		m.announceResetInChat = v
+	end
 end
 
 -- Precedence:
@@ -270,6 +312,13 @@ function G.SaveConfig()
 			mobileRenotifyInterval = m.mobileRenotifyInterval,
 			mobileMode = m.mobileMode,
 			logLevel = m.logLevel,
+			lagDetectEnabled = m.lagDetectEnabled == true,
+			lagPingThreshold = m.lagPingThreshold,
+			lagFpsThreshold = m.lagFpsThreshold,
+			lagDuration = m.lagDuration,
+			lagCooldown = m.lagCooldown,
+			autoLeaveOnReset = m.autoLeaveOnReset == true,
+			announceResetInChat = m.announceResetInChat == true,
 		},
 	})
 end

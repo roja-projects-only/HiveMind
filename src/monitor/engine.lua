@@ -15,6 +15,7 @@ local State = {
 	PendingBans = {},
 	NoHiveDataSince = {},
 	KickHistory = {},
+	IsResetting = false,
 }
 
 local Engine = {}
@@ -691,6 +692,7 @@ function Engine.Init()
 	State.PendingBans = {}
 	State.NoHiveDataSince = {}
 	State.KickHistory = {}
+	State.IsResetting = false
 
 	local now = os.clock()
 	local list = Players:GetPlayers()
@@ -800,6 +802,19 @@ function Engine.Init()
 			return
 		end
 		local name = player.Name
+
+		-- During a VIP server reset sweep, clean up state silently without polluting KickHistory or leave alerts
+		if State.IsResetting then
+			State.PlayerJoinTimes[name] = nil
+			State.CheckedPlayers[name] = nil
+			State.KickedTimeouts[name] = nil
+			State.NoHiveDataSince[name] = nil
+			State.LastScanResults[name] = nil
+			log("PlayerLeave", name .. " left the server (reset sweep)")
+			notifyUI()
+			return
+		end
+
 		local hook = Webhook()
 		local pend = State.PendingBans[name]
 		local bp = State.BannedPlayers[name]

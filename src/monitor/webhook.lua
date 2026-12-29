@@ -63,23 +63,27 @@ function Webhook.Send(embeds, content)
 	end
 
 	local url = U.trim(G.Config.monitor.webhookUrl)
-	local list = embeds
-	if type(embeds) == "table" and (embeds.title or embeds.description) then
-		list = { embeds }
-	end
-
-	local version = (G.Const and G.Const.VERSION) or "2.0.0"
-	for i = 1, #list do
-		local embed = list[i]
-		embed.timestamp = embed.timestamp or os.date("!%Y-%m-%dT%H:%M:%SZ")
-		if not embed.footer then
-			embed.footer = { text = "HiveMind Monitor v" .. version .. " 🐝" }
+	local data = {}
+	if embeds ~= nil then
+		local list = embeds
+		if type(embeds) == "table" and (embeds.title or embeds.description) then
+			list = { embeds }
 		end
+		local version = (G.Const and G.Const.VERSION) or "2.0.0"
+		for i = 1, #list do
+			local embed = list[i]
+			embed.timestamp = embed.timestamp or os.date("!%Y-%m-%dT%H:%M:%SZ")
+			if not embed.footer then
+				embed.footer = { text = "HiveMind Monitor v" .. version .. " 🐝" }
+			end
+		end
+		data.embeds = U.arr(list)
 	end
-
-	local data = { embeds = U.arr(list) }
 	if type(content) == "string" and content ~= "" then
 		data.content = content
+	end
+	if data.embeds == nil and data.content == nil then
+		return false, "Empty webhook payload"
 	end
 
 	local ok, res = pcall(Env.httpReq, {
@@ -408,6 +412,65 @@ function Webhook.SendTestNotification()
 		title = "🧪 Monitor Webhook Test",
 		color = Webhook.COLORS.GREEN,
 		description = "HiveMind VIP Server Monitor webhook delivery is working!",
+	}
+	return Webhook.Send(embed)
+end
+
+function Webhook.SendLagAlertBurst(pingMs, physFps, uptimeStr, sustainedSec, playerCount, maxPlayers, isTest)
+	if not G.IsMonitorWebhookConfigured() then
+		return false, "Monitor webhook not configured"
+	end
+
+	local uid = U.trim(G.Config.monitor.discordUserId)
+	local mention = (uid ~= "") and ("<@" .. uid .. "> ") or ""
+	local tag = isTest and "[TEST] " or ""
+
+	local embed = {
+		title = E.alert .. (isTest and "  TEST — Server Lag Alert" or "  Server Lag Detected — Reset Recommended"),
+		color = isTest and Webhook.COLORS.ORANGE or Webhook.COLORS.RED,
+		description = isTest
+			and "This is a test of the 3-ping server lag alert burst."
+			or "Sustained server lag detected. Open **HiveMind → Monitor → Lag & Reset** to kick everyone and reset the VIP server.",
+		fields = U.arr({
+			{ name = "Ping", value = string.format("`%d ms`", pingMs or 0), inline = true },
+			{ name = "Physics FPS", value = string.format("`%d`", physFps or 0), inline = true },
+			{ name = "Server Uptime", value = "`" .. tostring(uptimeStr or "—") .. "`", inline = true },
+			{ name = E.players .. " Players", value = string.format("`%d / %d`", playerCount or 0, maxPlayers or 6), inline = true },
+			{ name = "Sustained", value = isTest and "`Manual test`" or string.format("`%ds`", sustainedSec or 0), inline = true },
+		}),
+	}
+
+	local ok1, msg1 = Webhook.Send(embed, mention .. "🚨 " .. tag .. string.format("Server lag detected! Ping: %dms (1/3)", pingMs or 0))
+	Env.tWait(1.5)
+	Webhook.Send(nil, mention .. "⚠️ " .. tag .. string.format("Server lagging — Ping: %dms · Uptime: %s (2/3)", pingMs or 0, tostring(uptimeStr or "—")))
+	Env.tWait(1.5)
+	Webhook.Send(nil, mention .. "⚠️ " .. tag .. "Lag notice — open HiveMind Monitor to Kick All & Reset VIP server! (3/3)")
+	return ok1, msg1
+end
+
+function Webhook.SendServerResetNotification(targetCount, autoLeave)
+	local embed = {
+		title = E.alert .. "  VIP Server Reset Started",
+		color = Webhook.COLORS.ORANGE,
+		description = string.format(
+			"Kicking **%d** player(s) to reset the VIP server.%s",
+			targetCount or 0,
+			autoLeave and " Host will leave afterward." or " Host will stay in server."
+		),
+	}
+	return Webhook.Send(embed)
+end
+
+function Webhook.SendServerResetCompleteNotification(remainingCount, autoLeave)
+	local rem = remainingCount or 0
+	local embed = {
+		title = E.stop .. (autoLeave and "  VIP Server Reset — Leaving" or "  VIP Server Reset — Done"),
+		color = (rem == 0) and Webhook.COLORS.GREEN or Webhook.COLORS.ORANGE,
+		description = string.format(
+			"Kick sweep finished with **%d** other player(s) remaining.%s",
+			rem,
+			autoLeave and " Host is disconnecting now to reset the server." or ""
+		),
 	}
 	return Webhook.Send(embed)
 end

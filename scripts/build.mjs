@@ -21,6 +21,7 @@ export const MODULE_ORDER = [
   "monitor/chat",
   "monitor/webhook",
   "monitor/engine",
+  "monitor/lag",
   "ui/theme",
   "ui/notify",
   "ui/window",
