@@ -4,3 +4,5 @@ node_modules/
 bss_sync_config.json
 bss_telemetry_buf_*.json
 atlas_snapshot_*.json
+bss-client-ref/
+bss_telemetry_probe*.json
