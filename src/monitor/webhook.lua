@@ -32,8 +32,8 @@ local function iconUrl(slug)
 	return base .. "/" .. slug .. ".png?v=" .. tostring(ver)
 end
 
--- Uploaded custom Discord server emojis (zero standard Unicode emojis).
-local DEFAULT_CUSTOM_EMOJIS = {
+-- Uploaded custom Discord server emojis (always on, zero standard Unicode emojis).
+local E = {
 	players = "<:hm_players:1587730502897377433>",
 	hive = "<:hm_hive:1587730486166560778>",
 	req = "<:hm_req:1587730505590112257>",
@@ -47,26 +47,16 @@ local DEFAULT_CUSTOM_EMOJIS = {
 	check = "<:hm_check:1587730521482338395>",
 }
 
--- Resolve custom Discord server emoji (set monitor.useCustomEmojis = false to disable).
-local function customEmoji(key)
-	local m = G.Config and G.Config.monitor
-	if m and m.useCustomEmojis == false then
-		return ""
-	end
-	local map = m and m.customEmojis
-	local raw = (type(map) == "table" and map[key]) or DEFAULT_CUSTOM_EMOJIS[key]
-	if type(raw) ~= "string" then
-		return ""
-	end
-	local trimmed = U.trim(raw)
-	if string.match(trimmed, "^<a?:[%w_]+:%d+>$") then
-		return trimmed .. " "
+local function emoji(key)
+	local val = E[key]
+	if val then
+		return val .. " "
 	end
 	return ""
 end
 
 local function fieldTitle(label, emojiKey)
-	return customEmoji(emojiKey) .. label
+	return emoji(emojiKey) .. label
 end
 
 local function formatPlaytime(seconds)
@@ -411,7 +401,7 @@ function Webhook.SendPlayerPassedNotification(playerName, hiveData, checkResult)
 		author = makeAuthor("HIVE VERIFIED", "mon-pass"),
 		title = tostring(playerName),
 		color = Webhook.COLORS.GREEN,
-		description = customEmoji("check") .. "Meets all configured VIP server hive requirements.",
+		description = emoji("check") .. "Meets all configured VIP server hive requirements.",
 		fields = U.arr({
 			{
 				name = fieldTitle("Compliance", "req"),
@@ -514,7 +504,7 @@ function Webhook.SendBanVerifiedNotification(playerName, reason, attempts)
 		author = makeAuthor("REMOVAL CONFIRMED", "mon-pass"),
 		title = tostring(playerName) .. " — Left Server",
 		color = Webhook.COLORS.GREEN,
-		description = customEmoji("check") .. "Confirmed that the player is no longer in the server.",
+		description = emoji("check") .. "Confirmed that the player is no longer in the server.",
 		fields = U.arr({
 			{
 				name = "Reason",
@@ -536,7 +526,7 @@ function Webhook.SendTestNotification()
 		author = makeAuthor("WEBHOOK TEST", "mon-test"),
 		title = "Connection Verified",
 		color = Webhook.COLORS.GREEN,
-		description = customEmoji("check") .. "HiveMind VIP Server Monitor webhook delivery and custom icon rendering are active.",
+		description = emoji("check") .. "HiveMind VIP Server Monitor webhook delivery and custom icon rendering are active.",
 	}
 	local linkField = configureLinkField()
 	if linkField then
