@@ -28,11 +28,14 @@ G.Require("ui/theme")
 local Win = G.Require("ui/window")
 local Tabs = G.Require("ui/tabs")
 local MonitorTab = G.Require("ui/monitor_tab")
+local WebhooksTab = G.Require("ui/webhooks_tab")
+local ConfigTab = G.Require("ui/config_tab")
+local LogsTab = G.Require("ui/logs_tab")
 
 MonEngine.Init()
 
 local winObj = Win.create()
-Tabs.build(winObj, MonitorTab.build)
+Tabs.build(winObj, MonitorTab.build, WebhooksTab.build, ConfigTab.build, LogsTab.build)
 
 -- Idempotent teardown stored on _G.BlueHiveSync.Cleanup
 local function cleanup()
@@ -126,7 +129,7 @@ _G.BSSMonitor = {
 	end,
 	testWebhook = function()
 		if not G.IsMonitorWebhookConfigured() then
-			print("[HiveMind Monitor] Webhook not configured. Set Monitor Webhook URL in Monitor -> Discord & Advanced.")
+			print("[HiveMind Monitor] Webhook not configured. Set Monitor Webhook URL in the Webhooks tab.")
 			return false, "Not configured"
 		end
 		return MonWebhook.SendTestNotification()
@@ -143,6 +146,9 @@ _G.BSSMonitor = {
 	end,
 	clearLogs = function()
 		MonLogger.Clear()
+		if G.UI.UpdateLogs then
+			pcall(G.UI.UpdateLogs)
+		end
 		if G.UI.UpdateMonitor then
 			pcall(G.UI.UpdateMonitor)
 		end
@@ -228,7 +234,7 @@ Env.tSpawn(function()
 			Net.setStatus(resumeMsg, G.Theme.C.Grn)
 		elseif ST.resumedSession and ST.nextAt <= nowSec then
 			local bufAge = G.Buffer and (nowSec - G.Buffer.windowStart) or 0
-			local dueReason = (bufAge >= (Const.MIN_GRAPH_SEC or 600)) and "auto" or "boot"
+			local dueReason = (bufAge >= (Const.MIN_GRAPH_SEC or 2700)) and "auto" or "boot"
 			Net.setStatus(dueReason == "auto" and "Overdue hourly graph in 6s..." or "Syncing hive snapshot in 6s...", G.Theme.C.Sky)
 			Env.tWait(5)
 			if ST.alive and cfg.autoEnabled then

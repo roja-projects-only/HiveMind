@@ -16,11 +16,14 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/roja-projects-only/Hi
 ## Setup
 
 1. Run the loader above in Delta or any Roblox executor.
-2. **Setup tab:** Paste your personal `hm_*` API key from Blue Hive Sync settings (the Ingest URL is built in) and click **Connect & Sync Now**. Optionally set a StatMonitor Discord webhook URL in the **Webhook** tab.
-3. **Monitor tab (VIP Server Hosts):**
+2. **Config tab:** Paste your personal `hm_*` API key from Blue Hive Sync settings (the Ingest URL is built in) and click **Save & Sync Hive**. Manual sends, initial boot syncs, and **Save Local Hive .json** upload the hive snapshot **only** (never partial hourly graphs, and never resetting your 60m graph timer).
+3. **Sync tab:** View sync status, rolling 60m graph timer, **Live Telemetry**, and trigger **Send Hive Snapshot** at any time.
+4. **Monitor tab (VIP Server Hosts):**
    - If you previously used standalone `BSS-Monitor`, existing settings in `BSS-Monitor/config.json` (rules, timing, whitelist, Monitor webhook URL, Discord User ID) are **auto-migrated** into `bss_sync_config.json` on first run.
-   - Monitor loads **PAUSED** (previewing live server hives without sending alerts or commands). Click **Start Monitor** (or toggle **Auto-Start on Load**) to begin enforcement.
-   - Configure rules, whitelist, and the separate **Monitor Webhook URL** inside the collapsible **Requirements & Timing**, **Whitelist**, and **Discord & Advanced** folders.
+   - Monitor loads **PAUSED** (previewing live server hives without sending alerts or commands). Click **Start Monitor** (or toggle **Auto-Start on Load** in **Config**) to begin enforcement.
+   - View live players, kicked/banned list, live controls, and **Server Health & Reset** (2-tap kick-all reset).
+5. **Webhooks tab:** Configure **both** optional Discord webhooks in one place — **StatMonitor Graph** (`Send Test Graph`) and **VIP Monitor & Lag** (`Send Test Alert`, `Test Lag Alert (3x)`).
+6. **Logs tab:** Unified **Activity Logs** (Sync + Monitor, `Log Level`, `Clear Logs`) plus **Dev & Diagnostics** (`Save Local Hive .json`, `Reset Hour Buffer`, `Test Chat`).
 
 - **PC Hide/Show:** `;` (Semicolon)
 - **Mobile / Delta:** Draggable floating toggle button (enabled by default on touchscreens)
@@ -59,7 +62,7 @@ src/
 ├── readers/                # stats.lua, world.lua, buffs.lua, telemetry.lua
 ├── network/                # sync.lua (ingest, test graph, local export)
 ├── monitor/                # logger.lua, scanner.lua, chat.lua, webhook.lua, engine.lua, lag.lua
-└── ui/                     # theme.lua, notify.lua, window.lua, tabs.lua, monitor_tab.lua
+└── ui/                     # theme.lua, notify.lua, window.lua, tabs.lua, monitor_tab.lua, webhooks_tab.lua, config_tab.lua, logs_tab.lua
 scripts/
 └── build.mjs               # Zero-dependency bundler + syntax/vararg/remote/privacy validator
 main.lua                    # Built standalone output served by GitHub Raw CDN

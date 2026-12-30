@@ -430,7 +430,7 @@ function Webhook.SendLagAlertBurst(pingMs, physFps, uptimeStr, sustainedSec, pla
 		color = isTest and Webhook.COLORS.ORANGE or Webhook.COLORS.RED,
 		description = isTest
 			and "This is a test of the 3-ping server lag alert burst."
-			or "Sustained server lag detected. Open **HiveMind → Monitor → Lag & Reset** to kick everyone and reset the VIP server.",
+			or "Sustained server lag detected. Open **HiveMind → Monitor → Server Health & Reset** to kick everyone and reset the VIP server.",
 		fields = U.arr({
 			{ name = "Ping", value = string.format("`%d ms`", pingMs or 0), inline = true },
 			{ name = "Physics FPS", value = string.format("`%d`", physFps or 0), inline = true },

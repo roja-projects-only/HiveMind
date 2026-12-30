@@ -34,10 +34,19 @@ end
 local function setSyncButtons(busy)
 	local UI = G.UI
 	if UI.sendBtn then
-		UI.sendBtn.SetText(busy and "Sending..." or "Send Now")
+		UI.sendBtn.SetText(busy and "Sending Hive..." or "Send Hive Snapshot")
 	end
 	if UI.connectBtn then
-		UI.connectBtn.SetText(busy and "Syncing..." or "Connect & Sync Now")
+		UI.connectBtn.SetText(busy and "Syncing..." or "Save & Sync Hive")
+	end
+end
+
+local function logSync(actionType, msg)
+	if G.Monitor and G.Monitor.Logger then
+		pcall(G.Monitor.Logger.Log, actionType, msg)
+	end
+	if G.UI and type(G.UI.UpdateLogs) == "function" then
+		pcall(G.UI.UpdateLogs)
 	end
 end
 
@@ -62,9 +71,10 @@ function N.doSync(reason)
 	local url = U.trim(cfg.url)
 	local key = G.GetKey()
 	if url == "" or key == "" then
-		N.setStatus("Paste your API Key in Setup", C.Gold, "warn")
-		if UI.setTab then
-			UI.setTab.Select()
+		N.setStatus("Paste your API Key in Config", C.Gold, "warn")
+		local targetTab = UI.cfgTab or UI.setTab
+		if targetTab then
+			targetTab.Select()
 		end
 		return
 	end
@@ -74,12 +84,18 @@ function N.doSync(reason)
 	end
 
 	local isHourlyAuto = (reason == "auto")
+	local reasonHeader = "hourly-auto-sync"
+	if reason == "manual" then
+		reasonHeader = "manual-hive"
+	elseif reason == "boot" then
+		reasonHeader = "boot-hive"
+	end
 	ST.sending = true
 	setSyncButtons(true)
 	if isHourlyAuto then
 		N.setStatus("Auto-syncing hourly graph...", C.Sky)
 	else
-		N.setStatus("Reading live hive...", C.Sky)
+		N.setStatus("Sending hive snapshot...", C.Sky)
 	end
 
 	-- Strict separation:
@@ -152,6 +168,7 @@ function N.doSync(reason)
 			Headers = {
 				["Content-Type"] = "application/json",
 				["X-BSS-Key"] = key,
+				["X-BSS-Reason"] = reasonHeader,
 			},
 			Body = body,
 		})
@@ -234,7 +251,7 @@ function N.doSync(reason)
 				nextT = nextT + step
 			end
 			ST.nextAt = nextT
-			if G.Buffer and (isTeleOnly or (doneAt - G.Buffer.windowStart) >= (G.Const.MIN_GRAPH_SEC or 600)) then
+			if G.Buffer and (isTeleOnly or (doneAt - G.Buffer.windowStart) >= (G.Const.MIN_GRAPH_SEC or 2700)) then
 				T.resetBuf(true)
 			end
 		else
@@ -261,6 +278,7 @@ function N.doSync(reason)
 
 	ST.sending = false
 	setSyncButtons(false)
+	logSync(ok and "Sync" or "Error", string.format("[%s] %s", reasonHeader, msg))
 	local showToast = (reason == "manual" or not ok)
 	N.setStatus(msg, col, showToast and kind or nil)
 	if G.UI.UpdateLabels then
@@ -280,13 +298,14 @@ function N.doTest()
 	local key = G.GetKey()
 	if url == "" or key == "" then
 		if UI.hStat then
-			UI.hStat.Set("Paste your API Key in Setup first.", C.Gold)
+			UI.hStat.Set("Paste your API Key in Config first.", C.Gold)
 		end
 		if G.Notify then
-			G.Notify("Setup Required", "Paste your API Key in the Setup tab.", "warn")
+			G.Notify("Config Required", "Paste your API Key in the Config tab.", "warn")
 		end
-		if UI.setTab then
-			UI.setTab.Select()
+		local targetTab = UI.cfgTab or UI.setTab
+		if targetTab then
+			targetTab.Select()
 		end
 		return
 	end
@@ -377,7 +396,7 @@ function N.doLocal()
 		N.setStatus("Executor lacks writefile()", C.Red, "err")
 		return
 	end
-	local b, err = T.buildPayload(true)
+	local b, err = T.buildPayload(false)
 	if not b then
 		N.setStatus("Save failed: " .. tostring(err), C.Red, "err")
 		return

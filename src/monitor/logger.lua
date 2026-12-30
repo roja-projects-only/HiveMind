@@ -22,6 +22,7 @@ local ACTION_LEVEL = {
 	Start = 2,
 	Stop = 2,
 	Info = 2,
+	Sync = 2,
 	Pass = 2,
 	Skip = 2,
 	PlayerJoin = 2,
@@ -84,7 +85,7 @@ function Logger.Log(actionType, message)
 	end
 
 	if level >= Logger.ConsoleLevel then
-		local prefix = "[HiveMind Monitor]"
+		local prefix = (actionType == "Sync") and "[HiveMind]" or "[HiveMind Monitor]"
 		if level >= Logger.LEVELS.ERROR then
 			warn(prefix, "✗", msg)
 		elseif level >= Logger.LEVELS.WARN then

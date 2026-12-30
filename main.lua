@@ -128,14 +128,14 @@ _G.BlueHiveSync._mods["core/state"] = function()
 	}
 
 	G.Const = {
-		VERSION = "2.1.0",
+		VERSION = "2.2.0",
 		DEFAULT_URL = "https://private-bss.vercel.app/api/ingest",
 		CFG_FILE = "bss_sync_config.json",
 		STATE_FILE = "bss_sync_state_" .. UID .. ".json",
 		LEGACY_MONITOR_CFG = "BSS-Monitor/config.json",
 		BUF_FILE = "bss_telemetry_buf_" .. UID .. ".json",
 		SYNC_SEC = 3600,
-		MIN_GRAPH_SEC = 600,
+		MIN_GRAPH_SEC = 2700,
 		SNAP_SEC = 14400,
 		INACTIVITY_RESET_SEC = 1800,
 		MAX_BUFFER_AGE_SEC = 7200,
@@ -1738,7 +1738,7 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 		if not (G.Config.recordGraphs and G.Buffer) then
 			return nil, "Telemetry recording disabled"
 		end
-		if (os.time() - G.Buffer.windowStart) < (Const.MIN_GRAPH_SEC or 600) then
+		if (os.time() - G.Buffer.windowStart) < (Const.MIN_GRAPH_SEC or 2700) then
 			return nil, "Waiting for hourly telemetry window"
 		end
 		local env = {
@@ -1781,7 +1781,7 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 			env.discordWebhook = h
 		end
 		if withTele and G.Config.recordGraphs and G.Buffer then
-			if (os.time() - G.Buffer.windowStart) >= (Const.MIN_GRAPH_SEC or 600) then
+			if (os.time() - G.Buffer.windowStart) >= (Const.MIN_GRAPH_SEC or 2700) then
 				env.hourlyTelemetry = T.buildTelemetry(false)
 			end
 		end
@@ -1830,10 +1830,19 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 	local function setSyncButtons(busy)
 		local UI = G.UI
 		if UI.sendBtn then
-			UI.sendBtn.SetText(busy and "Sending..." or "Send Now")
+			UI.sendBtn.SetText(busy and "Sending Hive..." or "Send Hive Snapshot")
 		end
 		if UI.connectBtn then
-			UI.connectBtn.SetText(busy and "Syncing..." or "Connect & Sync Now")
+			UI.connectBtn.SetText(busy and "Syncing..." or "Save & Sync Hive")
+		end
+	end
+
+	local function logSync(actionType, msg)
+		if G.Monitor and G.Monitor.Logger then
+			pcall(G.Monitor.Logger.Log, actionType, msg)
+		end
+		if G.UI and type(G.UI.UpdateLogs) == "function" then
+			pcall(G.UI.UpdateLogs)
 		end
 	end
 
@@ -1858,9 +1867,10 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 		local url = U.trim(cfg.url)
 		local key = G.GetKey()
 		if url == "" or key == "" then
-			N.setStatus("Paste your API Key in Setup", C.Gold, "warn")
-			if UI.setTab then
-				UI.setTab.Select()
+			N.setStatus("Paste your API Key in Config", C.Gold, "warn")
+			local targetTab = UI.cfgTab or UI.setTab
+			if targetTab then
+				targetTab.Select()
 			end
 			return
 		end
@@ -1870,12 +1880,18 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 		end
 
 		local isHourlyAuto = (reason == "auto")
+		local reasonHeader = "hourly-auto-sync"
+		if reason == "manual" then
+			reasonHeader = "manual-hive"
+		elseif reason == "boot" then
+			reasonHeader = "boot-hive"
+		end
 		ST.sending = true
 		setSyncButtons(true)
 		if isHourlyAuto then
 			N.setStatus("Auto-syncing hourly graph...", C.Sky)
 		else
-			N.setStatus("Reading live hive...", C.Sky)
+			N.setStatus("Sending hive snapshot...", C.Sky)
 		end
 
 		-- Strict separation:
@@ -1948,6 +1964,7 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 				Headers = {
 					["Content-Type"] = "application/json",
 					["X-BSS-Key"] = key,
+					["X-BSS-Reason"] = reasonHeader,
 				},
 				Body = body,
 			})
@@ -2030,7 +2047,7 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 					nextT = nextT + step
 				end
 				ST.nextAt = nextT
-				if G.Buffer and (isTeleOnly or (doneAt - G.Buffer.windowStart) >= (G.Const.MIN_GRAPH_SEC or 600)) then
+				if G.Buffer and (isTeleOnly or (doneAt - G.Buffer.windowStart) >= (G.Const.MIN_GRAPH_SEC or 2700)) then
 					T.resetBuf(true)
 				end
 			else
@@ -2057,6 +2074,7 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 
 		ST.sending = false
 		setSyncButtons(false)
+		logSync(ok and "Sync" or "Error", string.format("[%s] %s", reasonHeader, msg))
 		local showToast = (reason == "manual" or not ok)
 		N.setStatus(msg, col, showToast and kind or nil)
 		if G.UI.UpdateLabels then
@@ -2076,13 +2094,14 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 		local key = G.GetKey()
 		if url == "" or key == "" then
 			if UI.hStat then
-				UI.hStat.Set("Paste your API Key in Setup first.", C.Gold)
+				UI.hStat.Set("Paste your API Key in Config first.", C.Gold)
 			end
 			if G.Notify then
-				G.Notify("Setup Required", "Paste your API Key in the Setup tab.", "warn")
+				G.Notify("Config Required", "Paste your API Key in the Config tab.", "warn")
 			end
-			if UI.setTab then
-				UI.setTab.Select()
+			local targetTab = UI.cfgTab or UI.setTab
+			if targetTab then
+				targetTab.Select()
 			end
 			return
 		end
@@ -2173,7 +2192,7 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 			N.setStatus("Executor lacks writefile()", C.Red, "err")
 			return
 		end
-		local b, err = T.buildPayload(true)
+		local b, err = T.buildPayload(false)
 		if not b then
 			N.setStatus("Save failed: " .. tostring(err), C.Red, "err")
 			return
@@ -2217,6 +2236,7 @@ _G.BlueHiveSync._mods["monitor/logger"] = function()
 		Start = 2,
 		Stop = 2,
 		Info = 2,
+		Sync = 2,
 		Pass = 2,
 		Skip = 2,
 		PlayerJoin = 2,
@@ -2279,7 +2299,7 @@ _G.BlueHiveSync._mods["monitor/logger"] = function()
 		end
 
 		if level >= Logger.ConsoleLevel then
-			local prefix = "[HiveMind Monitor]"
+			local prefix = (actionType == "Sync") and "[HiveMind]" or "[HiveMind Monitor]"
 			if level >= Logger.LEVELS.ERROR then
 				warn(prefix, "✗", msg)
 			elseif level >= Logger.LEVELS.WARN then
@@ -3363,7 +3383,7 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 			color = isTest and Webhook.COLORS.ORANGE or Webhook.COLORS.RED,
 			description = isTest
 				and "This is a test of the 3-ping server lag alert burst."
-				or "Sustained server lag detected. Open **HiveMind → Monitor → Lag & Reset** to kick everyone and reset the VIP server.",
+				or "Sustained server lag detected. Open **HiveMind → Monitor → Server Health & Reset** to kick everyone and reset the VIP server.",
 			fields = U.arr({
 				{ name = "Ping", value = string.format("`%d ms`", pingMs or 0), inline = true },
 				{ name = "Physics FPS", value = string.format("`%d`", physFps or 0), inline = true },
@@ -4671,6 +4691,7 @@ _G.BlueHiveSync._mods["ui/theme"] = function()
 			Hook = "rbxassetid://10723426722",
 			Mon = "rbxassetid://10734951847",
 			Set = "rbxassetid://10734950309",
+			Log = "rbxassetid://10734982144",
 			Rip = "rbxassetid://266543268",
 			MBase = "rbxasset://textures/ui/TopBar/iconBase.png",
 		},
@@ -5487,123 +5508,59 @@ end
 
 -- >>> module: ui/tabs.lua
 _G.BlueHiveSync._mods["ui/tabs"] = function()
-	-- ui/tabs.lua — Builds Sync, Webhook (with Send Test Graph), and Setup tabs on _G.BlueHiveSync.UI.
+	-- ui/tabs.lua — Builds Sync tab (hive-only send + live telemetry) and orchestrates all 5 tabs.
 	local G = _G.BlueHiveSync
 	local U = G.Util
 	local ST = G.State
 	local cfg = G.Config
-	local UID = G.Account.UID
-	local BADGE = G.Account.BADGE
 	local C = G.Theme.C
 	local ICO = G.Theme.ICO
 	local Net = G.Network
-	local Tele = G.Telemetry
 
 	local Tabs = {}
 
-	function Tabs.build(win, buildMonitorTabFn)
+	function Tabs.build(win, buildMonitorTabFn, buildWebhooksTabFn, buildConfigTabFn, buildLogsTabFn)
 		local UI = G.UI
 		local needSet = (U.trim(cfg.url) == "" or G.GetKey() == "")
 
+		-- ── Tab 1: Sync (Hive Snapshot + Live Telemetry) ─────────────────────
 		UI.syncTab = win.mkTab("Sync", ICO.Sync)
-		local fSt = UI.syncTab.Folder("Status", false)
-		local initMsg = needSet and "Paste your API Key in Setup" or "Ready to sync"
+		local fSt = UI.syncTab.Folder("Hive Sync", false)
+		local initMsg = needSet and "Paste your API Key in Config" or "Ready to sync"
 		local initCol = needSet and C.Gold or C.Grn
 		UI.stat = fSt:Label(initMsg, initCol)
-		UI.clk = fSt:Label("Last: " .. ST.lastSent .. "  ·  Next: --:--:--", C.Mut)
-		UI.gr = fSt:Label("Graph: 0m  ·  Waiting", C.Sky)
-
-		local fAc = UI.syncTab.Folder("Actions", true)
-		UI.sendBtn = fAc:Button("Send Now", function()
+		UI.clk = fSt:Label("Last: " .. ST.lastSent .. "  ·  Next Graph: --:--:--", C.Mut)
+		UI.gr = fSt:Label("Graph Buffer: 0m  ·  Waiting", C.Sky)
+		UI.sendBtn = fSt:Button("Send Hive Snapshot", function()
 			Net.doSync("manual")
 		end, C.Gold)
-		fAc:Switch("Auto Sync (1h)", cfg.autoEnabled, function(v)
-			cfg.autoEnabled = v
-			if v and ST.nextAt <= os.time() then
-				ST.nextAt = os.time() + G.Const.SYNC_SEC
-			end
-			G.SaveConfig()
-			pcall(G.SaveRuntimeState)
-		end, "Pushes hive snapshot + hourly StatMonitor graph every 60 min.")
-		fAc:Switch("Record Graphs", cfg.recordGraphs, function(v)
-			cfg.recordGraphs = v
-			G.SaveConfig()
-		end, "Samples honey, backpack %, 28 buffs & planters locally (read-only).")
 
-		UI.hookTab = win.mkTab("Webhook", ICO.Hook)
-		local fHk = UI.hookTab.Folder("Discord StatMonitor", false)
-		fHk:Switch("Send Graph to Discord", cfg.sendDiscord, function(v)
-			cfg.sendDiscord = v
-			G.SaveConfig()
-		end, "Posts StatMonitor PNG to your Discord webhook on each hourly sync.")
-		UI.hookIn = fHk:TextBox("Webhook URL", G.GetWebhook(), function(v)
-			cfg.webhooks[UID] = v
-			G.SaveConfig()
-		end, true)
-		UI.testBtn = fHk:Button("Send Test Graph", function()
-			Net.doTest()
-		end, C.Acc)
-		UI.hStat = fHk:Label("Optional: saves locally per account on this device.", C.Mut)
-
-		local fLv = UI.hookTab.Folder("Live Telemetry", true)
+		local fLv = UI.syncTab.Folder("Live Telemetry", true)
 		UI.lF = fLv:Label("State: —", C.Txt)
 		UI.lB = fLv:Label("Backpack: —", C.Txt)
 		UI.lH = fLv:Label("Est. Honey/hr: —", C.Gold)
 		UI.lBf = fLv:Label("Bless / Bloat / Tide: —", C.Sky)
 		UI.lN = fLv:Label("Nectars: —", C.Mut)
 
+		-- ── Tabs 2–5: Monitor · Webhooks · Config · Logs ─────────────────────
 		if type(buildMonitorTabFn) == "function" then
 			buildMonitorTabFn(win)
 		end
-
-		UI.setTab = win.mkTab("Setup", ICO.Set)
-		local fCn = UI.setTab.Folder("Dashboard Connection", false)
-		UI.keyIn = fCn:TextBox("API Key (from Blue Hive)", G.GetKey(), function(v)
-			local prev = G.GetKey()
-			local clean = U.trim(v)
-			cfg.apiKey = clean
-			cfg.keys[UID] = clean
-			G.SaveConfig()
-			if clean ~= "" and clean ~= prev then
-				if UI.stat then
-					UI.stat.Set("API Key saved — click Send Now", C.Grn)
-				end
-				if UI.setupStat then
-					UI.setupStat.Set("API Key saved — click Connect & Sync Now", C.Grn)
-				end
-				if G.Notify then
-					G.Notify("API Key Saved", "Click Connect & Sync Now to link this account.", "ok")
-				end
-			end
-		end, true)
-		UI.connectBtn = fCn:Button("Connect & Sync Now", function()
-			Net.doSync("manual")
-		end, C.Gold)
-		UI.setupStat = fCn:Label(needSet and "Paste your API Key above to connect." or "API Key saved — ready to sync.", needSet and C.Gold or C.Mut)
-
-		local fTl = UI.setTab.Folder("Tools", true)
-		fTl:Button("Save Local .json", function()
-			Net.doLocal()
-		end, C.ObjL)
-		fTl:Button("Reset Hour Buffer", function()
-			Tele.resetBuf(false)
-			if G.Notify then
-				G.Notify("Hour Buffer Reset", "Started a fresh 60m window.", "info")
-			end
-		end, C.Obj)
-		fTl:Switch("Show Mobile Toggle", cfg.showMobileToggle, function(v)
-			cfg.showMobileToggle = v
-			if win.MobileBtn then
-				win.MobileBtn.Visible = v
-			end
-			G.SaveConfig()
-		end, "Shows draggable floating toggle for Delta/mobile.")
+		if type(buildWebhooksTabFn) == "function" then
+			buildWebhooksTabFn(win)
+		end
+		if type(buildConfigTabFn) == "function" then
+			buildConfigTabFn(win)
+		end
+		if type(buildLogsTabFn) == "function" then
+			buildLogsTabFn(win)
+		end
 
 		if needSet then
 			if UI.monTab and (G.IsMonitorWebhookConfigured() or (cfg.monitor and cfg.monitor.autoStart)) then
 				UI.monTab.Select()
-			else
-				UI.setTab.Select()
+			elseif UI.cfgTab then
+				UI.cfgTab.Select()
 			end
 		end
 
@@ -5612,7 +5569,7 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 			if cfg.autoEnabled then
 				nextStr = U.cd(ST.nextAt - os.time())
 			end
-			UI.clk.Set("Last: " .. ST.lastSent .. "  ·  Next: " .. nextStr)
+			UI.clk.Set("Last: " .. ST.lastSent .. "  ·  Next Graph: " .. nextStr)
 
 			local buf = G.Buffer
 			local tm = 0
@@ -5627,7 +5584,7 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 				stTxt = "Convert"
 			end
 
-			UI.gr.Set(string.format("Graph: %dm  ·  %s  ·  %d%% bag", tm, tostring(Lv.field), Lv.bag))
+			UI.gr.Set(string.format("Graph Buffer: %dm  ·  %s  ·  %d%% bag", tm, tostring(Lv.field), Lv.bag))
 			UI.lF.Set("State: " .. stTxt .. " (" .. tostring(Lv.field) .. ")")
 			UI.lB.Set("Backpack: " .. tostring(Lv.bag) .. "%")
 			local hphStr = "Collecting..."
@@ -5637,6 +5594,10 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 			UI.lH.Set("Est. Honey/hr: " .. hphStr)
 			UI.lBf.Set(string.format("Bless x%d · Bloat x%.2f · Tide x%.2f", Lv.blessing, Lv.bloat, Lv.tide))
 			UI.lN.Set(string.format("COM %d%% · MOT %d%% · SAT %d%% · REF %d%% · INV %d%%", Lv.n.com, Lv.n.mot, Lv.n.sat, Lv.n.ref, Lv.n.inv))
+
+			if UI.UpdateDevInfo then
+				pcall(UI.UpdateDevInfo)
+			end
 		end
 	end
 
@@ -5645,11 +5606,10 @@ end
 
 -- >>> module: ui/monitor_tab.lua
 _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
-	-- ui/monitor_tab.lua — Native Elerium Monitor tab for VIP private-server moderation.
+	-- ui/monitor_tab.lua — Live VIP private-server moderation operations (Monitor tab).
 	local G = _G.BlueHiveSync
 	local Players = G.Services.Players
 	local LP = G.Account.LP
-	local U = G.Util
 	local Env = G.Env
 	local Th = G.Theme
 	local C = Th.C
@@ -5691,14 +5651,12 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 		local mcfg = G.Config.monitor
 		local Engine = G.Monitor.Engine
 		local MonState = G.Monitor.State
-		local Logger = G.Monitor.Logger
 		local Chat = G.Monitor.Chat
-		local Hook = G.Monitor.Webhook
 		local Lag = G.Monitor.Lag
 
 		UI.monTab = win.mkTab("Monitor", ICO.Mon)
 
-		-- ── Left Column: Live Status ─────────────────────────────────────────
+		-- ── Left Column: Live Players & Kicked/Banned ────────────────────────
 		local fPlayers = UI.monTab.Folder("Live Players (0/" .. tostring(mcfg.maxPlayers or 6) .. ")", false, true)
 		local statusLbl = fPlayers:Label("PAUSED · " .. Chat.GetPlatform() .. " · " .. (mcfg.useKick and "/kick" or "/ban"), C.Mut)
 		local playerBox = fPlayers:Container()
@@ -5706,11 +5664,8 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 		local fBanned = UI.monTab.Folder("Kicked / Banned", false, true)
 		local bannedBox = fBanned:Container()
 
-		local fLogs = UI.monTab.Folder("Recent Logs", false, false)
-		local logBox = fLogs:Container()
-
-		-- ── Right Column: Controls & Collapsible Settings ────────────────────
-		local fCtrl = UI.monTab.Folder("Controls", true, true)
+		-- ── Right Column: Live Controls & Server Health / Reset ──────────────
+		local fCtrl = UI.monTab.Folder("Live Controls", true, true)
 		local toggleBtn = fCtrl:Button("Start Monitor", function()
 			Engine.Toggle()
 		end, C.Grn)
@@ -5729,38 +5684,8 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 			end
 		end, C.Acc)
 
-		fCtrl:Switch("Auto-Start on Load", mcfg.autoStart, function(v)
-			mcfg.autoStart = v
-			G.SaveConfig()
-		end, "Starts monitoring automatically when HiveMind loads.")
-
-		fCtrl:Switch("Dry Run (Log Only)", mcfg.dryRun, function(v)
-			mcfg.dryRun = v
-			G.SaveConfig()
-			if UI.UpdateMonitor then
-				UI.UpdateMonitor()
-			end
-		end, "Logs violations without sending /kick or /ban commands.")
-
-		local manualBtn
-		fCtrl:Switch("Use /kick (off = /ban)", mcfg.useKick, function(v)
-			mcfg.useKick = v
-			G.SaveConfig()
-			if manualBtn then
-				manualBtn.SetText(v and "Kick Player" or "Ban Player")
-			end
-			if UI.UpdateMonitor then
-				UI.UpdateMonitor()
-			end
-		end, "Switches between /kick and /ban chat commands.")
-
-		fCtrl:Switch("Ban on Rejoin", mcfg.banOnRejoin, function(v)
-			mcfg.banOnRejoin = v
-			G.SaveConfig()
-		end, "Automatically /ban players who rejoin after being kicked.")
-
 		local manualIn = fCtrl:TextBox("Player to kick/ban", "", nil, false)
-		manualBtn = fCtrl:Button(mcfg.useKick and "Kick Player" or "Ban Player", function()
+		local manualBtn = fCtrl:Button(mcfg.useKick and "Kick Player" or "Ban Player", function()
 			local target = manualIn.Get()
 			local ok, msg = Engine.ManualBan(target)
 			if G.Notify then
@@ -5771,38 +5696,9 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 			end
 		end, C.Red)
 
-		-- Collapsible: Lag Detector & Server Reset
-		local fLag = UI.monTab.Folder("Lag & Reset (—)", true, false)
+		local fLag = UI.monTab.Folder("Server Health & Reset (—)", true, true)
 		local lagLbl = fLag:Label("Ping: — · PhysFPS: — · Up: —", C.Mut)
-		fLag:Switch("Lag Detector (3x Ping)", mcfg.lagDetectEnabled, function(v)
-			mcfg.lagDetectEnabled = v
-			G.SaveConfig()
-			if UI.UpdateMonitor then UI.UpdateMonitor() end
-		end, "Pings Discord 3 separate times when server lag stays above threshold.")
-		fLag:NumberInput("Max Ping (ms)", mcfg.lagPingThreshold, 100, 5000, false, function(n)
-			mcfg.lagPingThreshold = n
-			G.SaveConfig()
-		end)
-		fLag:NumberInput("Min PhysFPS (0=off)", mcfg.lagFpsThreshold, 0, 55, false, function(n)
-			mcfg.lagFpsThreshold = n
-			G.SaveConfig()
-		end)
-		fLag:NumberInput("Sustained Lag (s)", mcfg.lagDuration, 5, 120, false, function(n)
-			mcfg.lagDuration = n
-			G.SaveConfig()
-		end)
-		fLag:NumberInput("Alert Cooldown (s)", mcfg.lagCooldown, 60, 3600, false, function(n)
-			mcfg.lagCooldown = n
-			G.SaveConfig()
-		end)
-		fLag:Button("Test Lag Alert (3x)", function()
-			local ok, msg = Lag.SendTestAlert()
-			if G.Notify then
-				G.Notify("Lag Alert Test", msg, ok and "ok" or "err")
-			end
-		end, C.Acc)
 
-		local resetBtn
 		local function defaultResetLabel()
 			if mcfg.autoLeaveOnReset then
 				return "Kick All & Reset Server"
@@ -5810,18 +5706,7 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 			return "Kick Everyone (No Leave)"
 		end
 
-		fLag:Switch("Auto-Leave After Kick All", mcfg.autoLeaveOnReset, function(v)
-			mcfg.autoLeaveOnReset = v
-			G.SaveConfig()
-			if resetBtn then
-				resetBtn.SetText(defaultResetLabel())
-			end
-		end, "Disconnects your client after kicking everyone so Roblox resets the VIP server.")
-		fLag:Switch("Announce Reset in Chat", mcfg.announceResetInChat, function(v)
-			mcfg.announceResetInChat = v
-			G.SaveConfig()
-		end, "Warns players in chat before kicking everyone to reset the server.")
-
+		local resetBtn
 		local resetArmed = false
 		local resetToken = 0
 		resetBtn = fLag:Button(defaultResetLabel(), function()
@@ -5853,219 +5738,12 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 			end
 		end, C.Red)
 
-		-- Collapsible: Requirements & Timing
-		local fRules = UI.monTab.Folder("Requirements & Timing", true, false)
-		fRules:NumberInput("Min Bee Level", mcfg.minimumLevel, 1, 23, false, function(n)
-			mcfg.minimumLevel = n
-			G.SaveConfig()
-			if UI.UpdateMonitor then UI.UpdateMonitor() end
-		end)
-		fRules:NumberInput("Required %", math.floor((mcfg.requiredPercent or 0.80) * 100 + 0.5), 0, 100, false, function(n)
-			mcfg.requiredPercent = n / 100
-			G.SaveConfig()
-			if UI.UpdateMonitor then UI.UpdateMonitor() end
-		end)
-		fRules:NumberInput("Min Bees", mcfg.minBeesRequired, 1, 50, false, function(n)
-			mcfg.minBeesRequired = n
-			G.SaveConfig()
-			if UI.UpdateMonitor then UI.UpdateMonitor() end
-		end)
-		fRules:NumberInput("Max Players", mcfg.maxPlayers, 1, 6, false, function(n)
-			mcfg.maxPlayers = n
-			G.SaveConfig()
-			if UI.UpdateMonitor then UI.UpdateMonitor() end
-		end)
-		fRules:NumberInput("Scan Interval (s)", mcfg.checkInterval, 1, 300, false, function(n)
-			mcfg.checkInterval = n
-			G.SaveConfig()
-		end)
-		fRules:NumberInput("Grace Period (s)", mcfg.gracePeriod, 0, 120, false, function(n)
-			mcfg.gracePeriod = n
-			G.SaveConfig()
-			if UI.UpdateMonitor then UI.UpdateMonitor() end
-		end)
-		fRules:NumberInput("Scan Timeout (s)", mcfg.scanTimeout, 1, 300, false, function(n)
-			mcfg.scanTimeout = n
-			G.SaveConfig()
-			if UI.UpdateMonitor then UI.UpdateMonitor() end
-		end)
-		fRules:NumberInput("Ban Cooldown (s)", mcfg.banCooldown, 1, 60, false, function(n)
-			mcfg.banCooldown = n
-			G.SaveConfig()
-		end)
-
-		-- Collapsible: Whitelist
-		local fWl = UI.monTab.Folder("Whitelist", true, false)
-		local wlIn = fWl:TextBox("Username", "", nil, false)
-		local wlBox
-		local function rebuildWhitelist()
-			clearContainer(wlBox)
-			local wl = mcfg.whitelist or {}
-			if #wl == 0 then
-				Th.txt(wlBox, "No whitelisted usernames.", 11, C.Mut, Enum.Font.Gotham, {
-					Size = UDim2.new(1, 0, 0, 18),
-					TextXAlignment = Enum.TextXAlignment.Center,
-				})
-				return
+		UI.SyncMonitorLabels = function()
+			if manualBtn then
+				manualBtn.SetText(mcfg.useKick and "Kick Player" or "Ban Player")
 			end
-			for i = 1, #wl do
-				local name = wl[i]
-				local row = makeRow(wlBox, C.SkyBg, C.Sky, 22)
-				Th.txt(row, name, 11, C.Txt, Enum.Font.GothamMedium, {
-					Position = UDim2.fromOffset(8, 0),
-					Size = UDim2.new(1, -34, 1, 0),
-					TextTruncate = Enum.TextTruncate.AtEnd,
-				})
-				local rm = Th.mk("TextButton", {
-					AutoButtonColor = false,
-					BackgroundColor3 = C.Red,
-					BorderSizePixel = 0,
-					Font = Enum.Font.GothamBold,
-					Text = "x",
-					TextColor3 = Color3.new(1, 1, 1),
-					TextSize = 11,
-					AnchorPoint = Vector2.new(1, 0.5),
-					Position = UDim2.new(1, -4, 0.5, 0),
-					Size = UDim2.fromOffset(18, 16),
-				}, row)
-				Th.cr(rm, 3)
-				rm.Activated:Connect(function()
-					G.RemoveFromWhitelist(name)
-					rebuildWhitelist()
-					if UI.UpdateMonitor then
-						UI.UpdateMonitor()
-					end
-				end)
-			end
-		end
-
-		fWl:Button("Add to Whitelist", function()
-			local name = wlIn.Get()
-			if G.AddToWhitelist(name) then
-				wlIn.Set("")
-				rebuildWhitelist()
-				if UI.UpdateMonitor then
-					UI.UpdateMonitor()
-				end
-				if G.Notify then
-					G.Notify("Whitelist", "Added " .. name, "ok")
-				end
-			elseif G.Notify then
-				G.Notify("Whitelist", "Enter a new username.", "warn")
-			end
-		end, C.Grn)
-		wlBox = fWl:Container()
-		rebuildWhitelist()
-
-		-- Collapsible: Discord & Advanced
-		local fDisc = UI.monTab.Folder("Discord & Advanced", true, false)
-		fDisc:Switch("Monitor Notifications", mcfg.webhookEnabled, function(v)
-			mcfg.webhookEnabled = v
-			G.SaveConfig()
-		end, "Sends join/leave/kick alerts to the separate Monitor webhook below.")
-
-		local hookIn = fDisc:TextBox("Monitor Webhook URL", mcfg.webhookUrl, function(v)
-			if v ~= "" and not string.match(v, "^https?://") then
-				if G.Notify then
-					G.Notify("Webhook URL", "URL must start with https://", "err")
-				end
-				return
-			end
-			mcfg.webhookUrl = v
-			G.SaveConfig()
-		end, true)
-
-		local uidIn = fDisc:TextBox("Discord User ID", mcfg.discordUserId, function(v)
-			if v ~= "" and not string.match(v, "^%d+$") then
-				if G.Notify then
-					G.Notify("Discord User ID", "Use numbers only for @mentions.", "err")
-				end
-				return
-			end
-			mcfg.discordUserId = v
-			G.SaveConfig()
-		end, false)
-
-		fDisc:Button("Send Test Alert", function()
-			mcfg.webhookUrl = U.trim(hookIn.Get())
-			mcfg.discordUserId = U.trim(uidIn.Get())
-			G.SaveConfig()
-			local ok, msg = Hook.SendTestNotification()
-			if G.Notify then
-				G.Notify("Monitor Webhook", msg, ok and "ok" or "err")
-			end
-		end, C.Acc)
-
-		fDisc:Button("Test Chat", function()
-			local ok, msg = Chat.SendTestMessage()
-			if G.Notify then
-				G.Notify("Monitor Chat", ok and "Sent test message." or tostring(msg), ok and "ok" or "err")
-			end
-		end, C.ObjL)
-
-		fDisc:CycleButton("Platform Mode", {
-			{ display = "Auto", value = "auto" },
-			{ display = "Mobile", value = "mobile" },
-			{ display = "Desktop", value = "desktop" },
-		}, mcfg.mobileMode, function(v)
-			mcfg.mobileMode = v
-			G.SaveConfig()
-			if UI.UpdateMonitor then
-				UI.UpdateMonitor()
-			end
-		end)
-
-		fDisc:NumberInput("Mobile Re-Notify (s)", mcfg.mobileRenotifyInterval, 60, 3600, false, function(n)
-			mcfg.mobileRenotifyInterval = n
-			G.SaveConfig()
-		end)
-
-		fDisc:CycleButton("Log Level", {
-			{ display = "DEBUG", value = "DEBUG" },
-			{ display = "INFO", value = "INFO" },
-			{ display = "WARN", value = "WARN" },
-			{ display = "ERROR", value = "ERROR" },
-			{ display = "CRITICAL", value = "CRITICAL" },
-			{ display = "NONE", value = "NONE" },
-		}, mcfg.logLevel, function(v)
-			mcfg.logLevel = v
-			Logger.SetLevel(v)
-			G.SaveConfig()
-		end)
-
-		-- Clear logs button placed right under Recent Logs container
-		fLogs:Button("Clear Logs", function()
-			Logger.Clear()
-			if UI.UpdateMonitor then
-				UI.UpdateMonitor()
-			end
-		end, C.Obj)
-
-		local function refreshLogs()
-			clearContainer(logBox)
-			local entries = Logger.GetRecent(8)
-			if #entries == 0 then
-				Th.txt(logBox, "No log entries yet.", 10.5, C.Mut, Enum.Font.Gotham, {
-					Size = UDim2.new(1, 0, 0, 18),
-					TextXAlignment = Enum.TextXAlignment.Center,
-				})
-				return
-			end
-			for i = 1, #entries do
-				local e = entries[i]
-				local col = C.Mut
-				if e.level >= 4 then
-					col = C.Red
-				elseif e.level == 3 then
-					col = C.Gold
-				elseif e.type == "Pass" or e.type == "Start" or e.type == "BanVerified" then
-					col = C.Grn
-				end
-				Th.txt(logBox, string.format("[%s] %s", e.time, e.message), 10, col, Enum.Font.Gotham, {
-					AutomaticSize = Enum.AutomaticSize.Y,
-					TextWrapped = true,
-					Size = UDim2.new(1, 0, 0, 0),
-				})
+			if resetBtn and not resetArmed then
+				resetBtn.SetText(defaultResetLabel())
 			end
 		end
 
@@ -6265,11 +5943,10 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 
 				refreshPlayers()
 				refreshBanned()
-				refreshLogs()
 
 				if Lag then
 					local snap = Lag.GetSnapshot()
-					fLag:SetTitle(string.format("Lag & Reset (%dms)", snap.pingMs))
+					fLag:SetTitle(string.format("Server Health & Reset (%dms)", snap.pingMs))
 					local lagCol = C.Mut
 					if snap.isLagging then
 						lagCol = C.Red
@@ -6283,19 +5960,536 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 			updating = false
 		end
 
-		Logger.OnLog(function()
-			Env.tSpawn(function()
-				if UI.UpdateMonitor and G.State.alive then
-					pcall(refreshLogs)
-				end
-			end)
-		end)
-
 		UI.UpdateMonitor()
 	end
 
 	G.UI.MonitorTab = MonitorTab
 	return MonitorTab
+end
+
+-- >>> module: ui/webhooks_tab.lua
+_G.BlueHiveSync._mods["ui/webhooks_tab"] = function()
+	-- ui/webhooks_tab.lua — Unified Discord webhooks tab (StatMonitor Graph + VIP Monitor & Lag).
+	local G = _G.BlueHiveSync
+	local U = G.Util
+	local cfg = G.Config
+	local UID = G.Account.UID
+	local C = G.Theme.C
+	local ICO = G.Theme.ICO
+	local Net = G.Network
+
+	local WebhooksTab = {}
+
+	function WebhooksTab.build(win)
+		local UI = G.UI
+		local mcfg = cfg.monitor
+		local Hook = G.Monitor.Webhook
+		local Lag = G.Monitor.Lag
+
+		UI.hookTab = win.mkTab("Webhooks", ICO.Hook)
+
+		-- ── Left Column: StatMonitor Graph Webhook ───────────────────────────
+		local fSm = UI.hookTab.Folder("StatMonitor Graph", false, true)
+		fSm:Switch("Send Graph to Discord", cfg.sendDiscord, function(v)
+			cfg.sendDiscord = v
+			G.SaveConfig()
+		end, "Posts StatMonitor PNG to your Discord webhook on each hourly sync.")
+		UI.hookIn = fSm:TextBox("StatMonitor Webhook URL", G.GetWebhook(), function(v)
+			if v ~= "" and not string.match(v, "^https?://") then
+				if G.Notify then
+					G.Notify("Webhook URL", "URL must start with https://", "err")
+				end
+				return
+			end
+			cfg.webhooks[UID] = v
+			G.SaveConfig()
+		end, true)
+		UI.testBtn = fSm:Button("Send Test Graph", function()
+			Net.doTest()
+		end, C.Acc)
+		UI.hStat = fSm:Label("Optional: saves locally per account on this device.", C.Mut)
+
+		-- ── Right Column: VIP Monitor & Lag Webhook ──────────────────────────
+		local fMn = UI.hookTab.Folder("VIP Monitor & Lag", true, true)
+		fMn:Switch("Monitor Alerts", mcfg.webhookEnabled, function(v)
+			mcfg.webhookEnabled = v
+			G.SaveConfig()
+		end, "Sends join/leave/kick and lag alerts to the Monitor webhook below.")
+
+		local monHookIn = fMn:TextBox("Monitor Webhook URL", mcfg.webhookUrl, function(v)
+			if v ~= "" and not string.match(v, "^https?://") then
+				if G.Notify then
+					G.Notify("Webhook URL", "URL must start with https://", "err")
+				end
+				return
+			end
+			mcfg.webhookUrl = v
+			G.SaveConfig()
+		end, true)
+
+		local uidIn = fMn:TextBox("Discord User ID (@mention)", mcfg.discordUserId, function(v)
+			if v ~= "" and not string.match(v, "^%d+$") then
+				if G.Notify then
+					G.Notify("Discord User ID", "Use numbers only for @mentions.", "err")
+				end
+				return
+			end
+			mcfg.discordUserId = v
+			G.SaveConfig()
+		end, false)
+
+		fMn:Button("Send Test Alert", function()
+			mcfg.webhookUrl = U.trim(monHookIn.Get())
+			mcfg.discordUserId = U.trim(uidIn.Get())
+			G.SaveConfig()
+			local ok, msg = Hook.SendTestNotification()
+			if G.Notify then
+				G.Notify("Monitor Webhook", msg, ok and "ok" or "err")
+			end
+		end, C.Acc)
+
+		fMn:Button("Test Lag Alert (3x)", function()
+			mcfg.webhookUrl = U.trim(monHookIn.Get())
+			mcfg.discordUserId = U.trim(uidIn.Get())
+			G.SaveConfig()
+			local ok, msg = Lag.SendTestAlert()
+			if G.Notify then
+				G.Notify("Lag Alert Test", msg, ok and "ok" or "err")
+			end
+		end, C.ObjL)
+	end
+
+	G.UI.WebhooksTab = WebhooksTab
+	return WebhooksTab
+end
+
+-- >>> module: ui/config_tab.lua
+_G.BlueHiveSync._mods["ui/config_tab"] = function()
+	-- ui/config_tab.lua — Unified Config tab (API Key, Sync/UI toggles, Whitelist, Monitor & Lag rules).
+	local G = _G.BlueHiveSync
+	local U = G.Util
+	local ST = G.State
+	local cfg = G.Config
+	local UID = G.Account.UID
+	local Th = G.Theme
+	local C = Th.C
+	local ICO = Th.ICO
+	local Net = G.Network
+
+	local ConfigTab = {}
+
+	local function clearContainer(box)
+		if not box then
+			return
+		end
+		local kids = box:GetChildren()
+		for i = 1, #kids do
+			local ch = kids[i]
+			if ch:IsA("Frame") or ch:IsA("TextLabel") or ch:IsA("TextButton") then
+				ch:Destroy()
+			end
+		end
+	end
+
+	local function makeRow(parent, bg, accent, height)
+		local row = Th.mk("Frame", {
+			BackgroundColor3 = bg,
+			BorderSizePixel = 0,
+			ClipsDescendants = true,
+			Size = UDim2.new(1, 0, 0, height or 22),
+		}, parent)
+		Th.cr(row, 4)
+		Th.mk("Frame", {
+			BackgroundColor3 = accent,
+			BorderSizePixel = 0,
+			Size = UDim2.new(0, 3, 1, 0),
+		}, row)
+		return row
+	end
+
+	function ConfigTab.build(win)
+		local UI = G.UI
+		local mcfg = cfg.monitor
+		local needSet = (U.trim(cfg.url) == "" or G.GetKey() == "")
+
+		UI.cfgTab = win.mkTab("Config", ICO.Set)
+		UI.setTab = UI.cfgTab
+
+		-- ── Left Column: Connection, Sync/UI Toggles, Whitelist ──────────────
+		local fCn = UI.cfgTab.Folder("Dashboard Connection", false, true)
+		UI.keyIn = fCn:TextBox("API Key (from Blue Hive)", G.GetKey(), function(v)
+			local prev = G.GetKey()
+			local clean = U.trim(v)
+			cfg.apiKey = clean
+			cfg.keys[UID] = clean
+			G.SaveConfig()
+			if clean ~= "" and clean ~= prev then
+				if UI.stat then
+					UI.stat.Set("API Key saved — click Send Hive Snapshot", C.Grn)
+				end
+				if UI.setupStat then
+					UI.setupStat.Set("API Key saved — click Save & Sync Hive", C.Grn)
+				end
+				if G.Notify then
+					G.Notify("API Key Saved", "Click Save & Sync Hive to link this account.", "ok")
+				end
+			end
+		end, true)
+		UI.connectBtn = fCn:Button("Save & Sync Hive", function()
+			Net.doSync("manual")
+		end, C.Gold)
+		UI.setupStat = fCn:Label(needSet and "Paste your API Key above to connect." or "API Key saved — ready to sync.", needSet and C.Gold or C.Mut)
+
+		local fSu = UI.cfgTab.Folder("Sync & UI", false, true)
+		fSu:Switch("Auto Hourly Sync (1h)", cfg.autoEnabled, function(v)
+			cfg.autoEnabled = v
+			if v and ST.nextAt <= os.time() then
+				ST.nextAt = os.time() + G.Const.SYNC_SEC
+			end
+			G.SaveConfig()
+			pcall(G.SaveRuntimeState)
+		end, "Sends hourly StatMonitor graph every 60m + hive snapshot every 4h or on change.")
+		fSu:Switch("Record Hourly Graphs", cfg.recordGraphs, function(v)
+			cfg.recordGraphs = v
+			G.SaveConfig()
+		end, "Samples honey, backpack %, 28 buffs & planters locally (read-only).")
+		fSu:Switch("Show Mobile Toggle", cfg.showMobileToggle, function(v)
+			cfg.showMobileToggle = v
+			if win.MobileBtn then
+				win.MobileBtn.Visible = v
+			end
+			G.SaveConfig()
+		end, "Shows draggable floating toggle for Delta/mobile.")
+
+		local fWl = UI.cfgTab.Folder("Whitelist", false, false)
+		local wlIn = fWl:TextBox("Username", "", nil, false)
+		local wlBox
+		local function rebuildWhitelist()
+			clearContainer(wlBox)
+			local wl = mcfg.whitelist or {}
+			if #wl == 0 then
+				Th.txt(wlBox, "No whitelisted usernames.", 11, C.Mut, Enum.Font.Gotham, {
+					Size = UDim2.new(1, 0, 0, 18),
+					TextXAlignment = Enum.TextXAlignment.Center,
+				})
+				return
+			end
+			for i = 1, #wl do
+				local name = wl[i]
+				local row = makeRow(wlBox, C.SkyBg, C.Sky, 22)
+				Th.txt(row, name, 11, C.Txt, Enum.Font.GothamMedium, {
+					Position = UDim2.fromOffset(8, 0),
+					Size = UDim2.new(1, -34, 1, 0),
+					TextTruncate = Enum.TextTruncate.AtEnd,
+				})
+				local rm = Th.mk("TextButton", {
+					AutoButtonColor = false,
+					BackgroundColor3 = C.Red,
+					BorderSizePixel = 0,
+					Font = Enum.Font.GothamBold,
+					Text = "x",
+					TextColor3 = Color3.new(1, 1, 1),
+					TextSize = 11,
+					AnchorPoint = Vector2.new(1, 0.5),
+					Position = UDim2.new(1, -4, 0.5, 0),
+					Size = UDim2.fromOffset(18, 16),
+				}, row)
+				Th.cr(rm, 3)
+				rm.Activated:Connect(function()
+					G.RemoveFromWhitelist(name)
+					rebuildWhitelist()
+					if UI.UpdateMonitor then
+						UI.UpdateMonitor()
+					end
+				end)
+			end
+		end
+
+		fWl:Button("Add to Whitelist", function()
+			local name = wlIn.Get()
+			if G.AddToWhitelist(name) then
+				wlIn.Set("")
+				rebuildWhitelist()
+				if UI.UpdateMonitor then
+					UI.UpdateMonitor()
+				end
+				if G.Notify then
+					G.Notify("Whitelist", "Added " .. name, "ok")
+				end
+			elseif G.Notify then
+				G.Notify("Whitelist", "Enter a new username.", "warn")
+			end
+		end, C.Grn)
+		wlBox = fWl:Container()
+		rebuildWhitelist()
+
+		-- ── Right Column: Monitor Rules, Lag Settings & Platform ─────────────
+		local fRules = UI.cfgTab.Folder("Monitor Rules", true, false)
+		fRules:Switch("Auto-Start on Load", mcfg.autoStart, function(v)
+			mcfg.autoStart = v
+			G.SaveConfig()
+		end, "Starts monitoring automatically when HiveMind loads.")
+		fRules:Switch("Dry Run (Log Only)", mcfg.dryRun, function(v)
+			mcfg.dryRun = v
+			G.SaveConfig()
+			if UI.UpdateMonitor then
+				UI.UpdateMonitor()
+			end
+		end, "Logs violations without sending /kick or /ban commands.")
+		fRules:Switch("Use /kick (off = /ban)", mcfg.useKick, function(v)
+			mcfg.useKick = v
+			G.SaveConfig()
+			if UI.SyncMonitorLabels then
+				UI.SyncMonitorLabels()
+			end
+			if UI.UpdateMonitor then
+				UI.UpdateMonitor()
+			end
+		end, "Switches between /kick and /ban chat commands.")
+		fRules:Switch("Ban on Rejoin", mcfg.banOnRejoin, function(v)
+			mcfg.banOnRejoin = v
+			G.SaveConfig()
+		end, "Automatically /ban players who rejoin after being kicked.")
+
+		fRules:NumberInput("Min Bee Level", mcfg.minimumLevel, 1, 23, false, function(n)
+			mcfg.minimumLevel = n
+			G.SaveConfig()
+			if UI.UpdateMonitor then UI.UpdateMonitor() end
+		end)
+		fRules:NumberInput("Required %", math.floor((mcfg.requiredPercent or 0.80) * 100 + 0.5), 0, 100, false, function(n)
+			mcfg.requiredPercent = n / 100
+			G.SaveConfig()
+			if UI.UpdateMonitor then UI.UpdateMonitor() end
+		end)
+		fRules:NumberInput("Min Bees", mcfg.minBeesRequired, 1, 50, false, function(n)
+			mcfg.minBeesRequired = n
+			G.SaveConfig()
+			if UI.UpdateMonitor then UI.UpdateMonitor() end
+		end)
+		fRules:NumberInput("Max Players", mcfg.maxPlayers, 1, 6, false, function(n)
+			mcfg.maxPlayers = n
+			G.SaveConfig()
+			if UI.UpdateMonitor then UI.UpdateMonitor() end
+		end)
+		fRules:NumberInput("Scan Interval (s)", mcfg.checkInterval, 1, 300, false, function(n)
+			mcfg.checkInterval = n
+			G.SaveConfig()
+		end)
+		fRules:NumberInput("Grace Period (s)", mcfg.gracePeriod, 0, 120, false, function(n)
+			mcfg.gracePeriod = n
+			G.SaveConfig()
+			if UI.UpdateMonitor then UI.UpdateMonitor() end
+		end)
+		fRules:NumberInput("Scan Timeout (s)", mcfg.scanTimeout, 1, 300, false, function(n)
+			mcfg.scanTimeout = n
+			G.SaveConfig()
+			if UI.UpdateMonitor then UI.UpdateMonitor() end
+		end)
+		fRules:NumberInput("Ban Cooldown (s)", mcfg.banCooldown, 1, 60, false, function(n)
+			mcfg.banCooldown = n
+			G.SaveConfig()
+		end)
+
+		local fLagCfg = UI.cfgTab.Folder("Lag & Reset Settings", true, false)
+		fLagCfg:Switch("Lag Detector (3x Ping)", mcfg.lagDetectEnabled, function(v)
+			mcfg.lagDetectEnabled = v
+			G.SaveConfig()
+			if UI.UpdateMonitor then UI.UpdateMonitor() end
+		end, "Pings Discord 3 separate times when server lag stays above threshold.")
+		fLagCfg:NumberInput("Max Ping (ms)", mcfg.lagPingThreshold, 100, 5000, false, function(n)
+			mcfg.lagPingThreshold = n
+			G.SaveConfig()
+		end)
+		fLagCfg:NumberInput("Min PhysFPS (0=off)", mcfg.lagFpsThreshold, 0, 55, false, function(n)
+			mcfg.lagFpsThreshold = n
+			G.SaveConfig()
+		end)
+		fLagCfg:NumberInput("Sustained Lag (s)", mcfg.lagDuration, 5, 120, false, function(n)
+			mcfg.lagDuration = n
+			G.SaveConfig()
+		end)
+		fLagCfg:NumberInput("Alert Cooldown (s)", mcfg.lagCooldown, 60, 3600, false, function(n)
+			mcfg.lagCooldown = n
+			G.SaveConfig()
+		end)
+		fLagCfg:Switch("Auto-Leave After Kick All", mcfg.autoLeaveOnReset, function(v)
+			mcfg.autoLeaveOnReset = v
+			G.SaveConfig()
+			if UI.SyncMonitorLabels then
+				UI.SyncMonitorLabels()
+			end
+		end, "Disconnects your client after kicking everyone so Roblox resets the VIP server.")
+		fLagCfg:Switch("Announce Reset in Chat", mcfg.announceResetInChat, function(v)
+			mcfg.announceResetInChat = v
+			G.SaveConfig()
+		end, "Warns players in chat before kicking everyone to reset the server.")
+
+		local fPlat = UI.cfgTab.Folder("Platform & Mobile", true, false)
+		fPlat:CycleButton("Platform Mode", {
+			{ display = "Auto", value = "auto" },
+			{ display = "Mobile", value = "mobile" },
+			{ display = "Desktop", value = "desktop" },
+		}, mcfg.mobileMode, function(v)
+			mcfg.mobileMode = v
+			G.SaveConfig()
+			if UI.UpdateMonitor then
+				UI.UpdateMonitor()
+			end
+			if UI.UpdateDevInfo then
+				pcall(UI.UpdateDevInfo)
+			end
+		end)
+		fPlat:NumberInput("Mobile Re-Notify (s)", mcfg.mobileRenotifyInterval, 60, 3600, false, function(n)
+			mcfg.mobileRenotifyInterval = n
+			G.SaveConfig()
+		end)
+	end
+
+	G.UI.ConfigTab = ConfigTab
+	return ConfigTab
+end
+
+-- >>> module: ui/logs_tab.lua
+_G.BlueHiveSync._mods["ui/logs_tab"] = function()
+	-- ui/logs_tab.lua — Unified Logs & Dev Diagnostics tab (Sync + Monitor logs + dev tools).
+	local G = _G.BlueHiveSync
+	local LP = G.Account.LP
+	local UID = G.Account.UID
+	local U = G.Util
+	local Env = G.Env
+	local Th = G.Theme
+	local C = Th.C
+	local ICO = Th.ICO
+	local Net = G.Network
+	local Tele = G.Telemetry
+
+	local LogsTab = {}
+
+	local function clearContainer(box)
+		if not box then
+			return
+		end
+		local kids = box:GetChildren()
+		for i = 1, #kids do
+			local ch = kids[i]
+			if ch:IsA("Frame") or ch:IsA("TextLabel") or ch:IsA("TextButton") then
+				ch:Destroy()
+			end
+		end
+	end
+
+	function LogsTab.build(win)
+		local UI = G.UI
+		local mcfg = G.Config.monitor
+		local Logger = G.Monitor.Logger
+		local Chat = G.Monitor.Chat
+
+		UI.logsTab = win.mkTab("Logs", ICO.Log)
+
+		-- ── Left Column: Unified Activity Logs ───────────────────────────────
+		local fLogs = UI.logsTab.Folder("Activity Logs", false, true)
+		fLogs:CycleButton("Log Level", {
+			{ display = "DEBUG", value = "DEBUG" },
+			{ display = "INFO", value = "INFO" },
+			{ display = "WARN", value = "WARN" },
+			{ display = "ERROR", value = "ERROR" },
+			{ display = "CRITICAL", value = "CRITICAL" },
+			{ display = "NONE", value = "NONE" },
+		}, mcfg.logLevel, function(v)
+			mcfg.logLevel = v
+			Logger.SetLevel(v)
+			G.SaveConfig()
+		end)
+		fLogs:Button("Clear Logs", function()
+			Logger.Clear()
+			if UI.UpdateLogs then
+				UI.UpdateLogs()
+			end
+		end, C.Obj)
+		local logBox = fLogs:Container()
+
+		-- ── Right Column: Dev & Diagnostics ──────────────────────────────────
+		local fDev = UI.logsTab.Folder("Dev & Diagnostics", true, true)
+		local dVer = fDev:Label(string.format("v%s · %s (%s)", tostring(G.Const.VERSION), LP.Name, tostring(UID)), C.Txt)
+		local dEnv = fDev:Label(string.format("%s · %s", Chat.GetPlatform(), U.exec()), C.Mut)
+		local dBuf = fDev:Label("Buffer: 0m · Next: --:--:--", C.Sky)
+
+		fDev:Button("Save Local Hive .json", function()
+			Net.doLocal()
+		end, C.ObjL)
+		fDev:Button("Reset Hour Buffer", function()
+			Tele.resetBuf(false)
+			if G.Notify then
+				G.Notify("Hour Buffer Reset", "Started a fresh 60m window.", "info")
+			end
+			if UI.UpdateLabels then
+				pcall(UI.UpdateLabels)
+			end
+		end, C.Obj)
+		fDev:Button("Test Chat", function()
+			local ok, msg = Chat.SendTestMessage()
+			if G.Notify then
+				G.Notify("Monitor Chat", ok and "Sent test message." or tostring(msg), ok and "ok" or "err")
+			end
+		end, C.ObjL)
+
+		UI.UpdateLogs = function()
+			clearContainer(logBox)
+			local entries = Logger.GetRecent(14)
+			if #entries == 0 then
+				Th.txt(logBox, "No log entries yet.", 10.5, C.Mut, Enum.Font.Gotham, {
+					Size = UDim2.new(1, 0, 0, 18),
+					TextXAlignment = Enum.TextXAlignment.Center,
+				})
+				return
+			end
+			for i = 1, #entries do
+				local e = entries[i]
+				local col = C.Mut
+				if e.level >= 4 then
+					col = C.Red
+				elseif e.level == 3 then
+					col = C.Gold
+				elseif e.type == "Sync" then
+					col = C.Sky
+				elseif e.type == "Pass" or e.type == "Start" or e.type == "BanVerified" then
+					col = C.Grn
+				end
+				Th.txt(logBox, string.format("[%s] %s", e.time, e.message), 10, col, Enum.Font.Gotham, {
+					AutomaticSize = Enum.AutomaticSize.Y,
+					TextWrapped = true,
+					Size = UDim2.new(1, 0, 0, 0),
+				})
+			end
+		end
+
+		UI.UpdateDevInfo = function()
+			pcall(function()
+				dVer.Set(string.format("v%s · %s (%s)", tostring(G.Const.VERSION), LP.Name, tostring(UID)))
+				dEnv.Set(string.format("%s · %s", Chat.GetPlatform(), U.exec()))
+				local tm = 0
+				if G.Buffer and G.Buffer.windowStart then
+					tm = math.floor(math.max(0, os.time() - G.Buffer.windowStart) / 60)
+				end
+				local nextStr = G.Config.autoEnabled and U.cd(G.State.nextAt - os.time()) or "Paused"
+				dBuf.Set(string.format("Buffer: %dm · Next: %s", tm, nextStr))
+			end)
+		end
+
+		Logger.OnLog(function()
+			Env.tSpawn(function()
+				if UI.UpdateLogs and G.State.alive then
+					pcall(UI.UpdateLogs)
+				end
+			end)
+		end)
+
+		UI.UpdateLogs()
+		UI.UpdateDevInfo()
+	end
+
+	G.UI.LogsTab = LogsTab
+	return LogsTab
 end
 
 -- >>> module: init.lua
@@ -6330,11 +6524,14 @@ _G.BlueHiveSync._mods["init"] = function()
 	local Win = G.Require("ui/window")
 	local Tabs = G.Require("ui/tabs")
 	local MonitorTab = G.Require("ui/monitor_tab")
+	local WebhooksTab = G.Require("ui/webhooks_tab")
+	local ConfigTab = G.Require("ui/config_tab")
+	local LogsTab = G.Require("ui/logs_tab")
 
 	MonEngine.Init()
 
 	local winObj = Win.create()
-	Tabs.build(winObj, MonitorTab.build)
+	Tabs.build(winObj, MonitorTab.build, WebhooksTab.build, ConfigTab.build, LogsTab.build)
 
 	-- Idempotent teardown stored on _G.BlueHiveSync.Cleanup
 	local function cleanup()
@@ -6428,7 +6625,7 @@ _G.BlueHiveSync._mods["init"] = function()
 		end,
 		testWebhook = function()
 			if not G.IsMonitorWebhookConfigured() then
-				print("[HiveMind Monitor] Webhook not configured. Set Monitor Webhook URL in Monitor -> Discord & Advanced.")
+				print("[HiveMind Monitor] Webhook not configured. Set Monitor Webhook URL in the Webhooks tab.")
 				return false, "Not configured"
 			end
 			return MonWebhook.SendTestNotification()
@@ -6445,6 +6642,9 @@ _G.BlueHiveSync._mods["init"] = function()
 		end,
 		clearLogs = function()
 			MonLogger.Clear()
+			if G.UI.UpdateLogs then
+				pcall(G.UI.UpdateLogs)
+			end
 			if G.UI.UpdateMonitor then
 				pcall(G.UI.UpdateMonitor)
 			end
@@ -6530,7 +6730,7 @@ _G.BlueHiveSync._mods["init"] = function()
 				Net.setStatus(resumeMsg, G.Theme.C.Grn)
 			elseif ST.resumedSession and ST.nextAt <= nowSec then
 				local bufAge = G.Buffer and (nowSec - G.Buffer.windowStart) or 0
-				local dueReason = (bufAge >= (Const.MIN_GRAPH_SEC or 600)) and "auto" or "boot"
+				local dueReason = (bufAge >= (Const.MIN_GRAPH_SEC or 2700)) and "auto" or "boot"
 				Net.setStatus(dueReason == "auto" and "Overdue hourly graph in 6s..." or "Syncing hive snapshot in 6s...", G.Theme.C.Sky)
 				Env.tWait(5)
 				if ST.alive and cfg.autoEnabled then

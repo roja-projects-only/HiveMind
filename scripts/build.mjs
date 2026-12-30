@@ -27,6 +27,9 @@ export const MODULE_ORDER = [
   "ui/window",
   "ui/tabs",
   "ui/monitor_tab",
+  "ui/webhooks_tab",
+  "ui/config_tab",
+  "ui/logs_tab",
   "init",
 ];
 

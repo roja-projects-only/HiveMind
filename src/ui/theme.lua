@@ -28,6 +28,7 @@ local Theme = {
 		Hook = "rbxassetid://10723426722",
 		Mon = "rbxassetid://10734951847",
 		Set = "rbxassetid://10734950309",
+		Log = "rbxassetid://10734982144",
 		Rip = "rbxassetid://266543268",
 		MBase = "rbxasset://textures/ui/TopBar/iconBase.png",
 	},

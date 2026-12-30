@@ -391,7 +391,7 @@ function T.buildTelemetryOnlyPayload()
 	if not (G.Config.recordGraphs and G.Buffer) then
 		return nil, "Telemetry recording disabled"
 	end
-	if (os.time() - G.Buffer.windowStart) < (Const.MIN_GRAPH_SEC or 600) then
+	if (os.time() - G.Buffer.windowStart) < (Const.MIN_GRAPH_SEC or 2700) then
 		return nil, "Waiting for hourly telemetry window"
 	end
 	local env = {
@@ -434,7 +434,7 @@ function T.buildPayload(withTele)
 		env.discordWebhook = h
 	end
 	if withTele and G.Config.recordGraphs and G.Buffer then
-		if (os.time() - G.Buffer.windowStart) >= (Const.MIN_GRAPH_SEC or 600) then
+		if (os.time() - G.Buffer.windowStart) >= (Const.MIN_GRAPH_SEC or 2700) then
 			env.hourlyTelemetry = T.buildTelemetry(false)
 		end
 	end

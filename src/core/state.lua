@@ -93,14 +93,14 @@ G.Account = {
 }
 
 G.Const = {
-	VERSION = "2.1.0",
+	VERSION = "2.2.0",
 	DEFAULT_URL = "https://private-bss.vercel.app/api/ingest",
 	CFG_FILE = "bss_sync_config.json",
 	STATE_FILE = "bss_sync_state_" .. UID .. ".json",
 	LEGACY_MONITOR_CFG = "BSS-Monitor/config.json",
 	BUF_FILE = "bss_telemetry_buf_" .. UID .. ".json",
 	SYNC_SEC = 3600,
-	MIN_GRAPH_SEC = 600,
+	MIN_GRAPH_SEC = 2700,
 	SNAP_SEC = 14400,
 	INACTIVITY_RESET_SEC = 1800,
 	MAX_BUFFER_AGE_SEC = 7200,
