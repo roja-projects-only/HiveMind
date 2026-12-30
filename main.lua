@@ -128,13 +128,16 @@ _G.BlueHiveSync._mods["core/state"] = function()
 	}
 
 	G.Const = {
-		VERSION = "2.0.0",
-		DEFAULT_URL = "",
+		VERSION = "2.1.0",
+		DEFAULT_URL = "https://private-bss.vercel.app/api/ingest",
 		CFG_FILE = "bss_sync_config.json",
+		STATE_FILE = "bss_sync_state_" .. UID .. ".json",
 		LEGACY_MONITOR_CFG = "BSS-Monitor/config.json",
 		BUF_FILE = "bss_telemetry_buf_" .. UID .. ".json",
 		SYNC_SEC = 3600,
 		SNAP_SEC = 14400,
+		INACTIVITY_RESET_SEC = 1800,
+		MAX_BUFFER_AGE_SEC = 7200,
 		BUFF_SEC = 6,
 		HONEY_SEC = 60,
 	}
@@ -146,9 +149,12 @@ _G.BlueHiveSync._mods["core/state"] = function()
 		testing = false,
 		nextAt = os.time() + G.Const.SYNC_SEC,
 		lastSent = "Never",
+		lastSentAt = 0,
 		lastSnapAt = 0,
 		lastSnapSig = "",
 		failStreak = 0,
+		resumedSession = false,
+		rejoinedServer = false,
 		cleaned = false,
 	}
 
@@ -531,6 +537,7 @@ _G.BlueHiveSync._mods["core/config"] = function()
 
 	local cfg = {
 		url = G.Const.DEFAULT_URL,
+		apiKey = "",
 		keys = {},
 		webhooks = {},
 		autoEnabled = true,
@@ -745,9 +752,13 @@ _G.BlueHiveSync._mods["core/config"] = function()
 	end
 
 	local saved = U.readJson(CFG_FILE)
+	local keyDirty = false
 	if saved then
 		if type(saved.url) == "string" and U.trim(saved.url) ~= "" then
 			cfg.url = U.trim(saved.url)
+		end
+		if type(saved.apiKey) == "string" then
+			cfg.apiKey = U.trim(saved.apiKey)
 		end
 		if type(saved.keys) == "table" then
 			cfg.keys = saved.keys
@@ -764,12 +775,33 @@ _G.BlueHiveSync._mods["core/config"] = function()
 		end
 	end
 
+	if U.trim(cfg.url) == "" then
+		cfg.url = G.Const.DEFAULT_URL
+	end
+
+	-- Apply personalized 1-line loader overrides (_G.HiveMindKey / _G.HiveMindUrl)
+	if type(_G.HiveMindKey) == "string" then
+		local injectedKey = U.trim(_G.HiveMindKey)
+		if injectedKey ~= "" and injectedKey ~= cfg.apiKey then
+			cfg.apiKey = injectedKey
+			keyDirty = true
+		end
+	end
+	if type(_G.HiveMindUrl) == "string" then
+		local injectedUrl = U.trim(_G.HiveMindUrl)
+		if injectedUrl ~= "" and injectedUrl ~= cfg.url then
+			cfg.url = injectedUrl
+			keyDirty = true
+		end
+	end
+
 	G.Config = cfg
 
 	function G.SaveConfig()
 		local m = cfg.monitor
 		return U.writeJson(CFG_FILE, {
 			url = U.trim(cfg.url),
+			apiKey = U.trim(cfg.apiKey),
 			keys = cfg.keys,
 			webhooks = cfg.webhooks,
 			autoEnabled = cfg.autoEnabled == true,
@@ -807,6 +839,67 @@ _G.BlueHiveSync._mods["core/config"] = function()
 		})
 	end
 
+	if keyDirty then
+		G.SaveConfig()
+	end
+
+	-- Runtime state persistence (retains nextAt across re-executions; resets after 30m inactivity)
+	function G.SaveRuntimeState()
+		local ST = G.State
+		if not ST then
+			return false
+		end
+		return U.writeJson(G.Const.STATE_FILE, {
+			nextAt = tonumber(ST.nextAt) or (os.time() + G.Const.SYNC_SEC),
+			lastActiveAt = os.time(),
+			lastSentAt = tonumber(ST.lastSentAt) or 0,
+			lastSnapAt = tonumber(ST.lastSnapAt) or 0,
+			lastSnapSig = type(ST.lastSnapSig) == "string" and ST.lastSnapSig or "",
+			failStreak = tonumber(ST.failStreak) or 0,
+			lastJobId = tostring(game.JobId or ""),
+		})
+	end
+
+	local function loadRuntimeState()
+		local ST = G.State
+		local now = os.time()
+		local savedSt = U.readJson(G.Const.STATE_FILE)
+		if not savedSt or type(savedSt.lastActiveAt) ~= "number" then
+			ST.resumedSession = false
+			return
+		end
+		local gap = now - savedSt.lastActiveAt
+		if gap >= -60 and gap <= G.Const.INACTIVITY_RESET_SEC then
+			ST.resumedSession = true
+			local restoredNext = tonumber(savedSt.nextAt) or (now + G.Const.SYNC_SEC)
+			if restoredNext > now + G.Const.SYNC_SEC then
+				restoredNext = now + G.Const.SYNC_SEC
+			end
+			ST.nextAt = restoredNext
+			ST.lastSentAt = tonumber(savedSt.lastSentAt) or 0
+			if ST.lastSentAt > 0 then
+				ST.lastSent = os.date("%H:%M", ST.lastSentAt)
+			end
+			ST.lastSnapAt = tonumber(savedSt.lastSnapAt) or 0
+			ST.lastSnapSig = type(savedSt.lastSnapSig) == "string" and savedSt.lastSnapSig or ""
+			ST.failStreak = tonumber(savedSt.failStreak) or 0
+			local prevJob = type(savedSt.lastJobId) == "string" and savedSt.lastJobId or ""
+			local curJob = tostring(game.JobId or "")
+			if prevJob ~= "" and curJob ~= "" and prevJob ~= curJob then
+				ST.rejoinedServer = true
+			end
+		else
+			ST.resumedSession = false
+			ST.nextAt = now + G.Const.SYNC_SEC
+			ST.lastSentAt = 0
+			ST.lastSnapAt = 0
+			ST.lastSnapSig = ""
+			ST.failStreak = 0
+		end
+	end
+
+	loadRuntimeState()
+
 	if saved and type(saved.monitor) == "table" then
 		G.ApplyMonitorTable(saved.monitor)
 	else
@@ -822,6 +915,10 @@ _G.BlueHiveSync._mods["core/config"] = function()
 	end
 
 	function G.GetKey()
+		local shared = U.trim(cfg.apiKey or "")
+		if shared ~= "" then
+			return shared
+		end
 		return U.trim((cfg.keys and cfg.keys[UID]) or "")
 	end
 
@@ -1280,22 +1377,32 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 		}
 	end
 
+	local function saveBufNow()
+		if G.Buffer then
+			U.writeJson(Const.BUF_FILE, G.Buffer)
+		end
+	end
+
 	local restored = U.readJson(Const.BUF_FILE)
-	if restored and type(restored.windowStart) == "number" and (os.time() - restored.windowStart <= 4500) then
+	local maxBufAge = Const.MAX_BUFFER_AGE_SEC or 7200
+	if G.State.resumedSession and restored and type(restored.windowStart) == "number" and (os.time() - restored.windowStart <= maxBufAge) then
 		local listKeys = { "lastBuffVals", "buffs", "backpack", "statusChanges", "fields", "honeyPerMin", "honey12h", "startCounters" }
 		for i = 1, #listKeys do
 			local k = listKeys[i]
 			restored[k] = restored[k] or {}
 		end
+		if G.State.rejoinedServer then
+			restored.disconnects = (tonumber(restored.disconnects) or 0) + 1
+		end
 		G.Buffer = restored
+		saveBufNow()
 	else
 		G.Buffer = T.newBuf()
+		saveBufNow()
 	end
 
 	function T.saveBuf()
-		if G.Buffer then
-			U.writeJson(Const.BUF_FILE, G.Buffer)
-		end
+		saveBufNow()
 	end
 
 	function T.resetBuf(keep)
@@ -1695,10 +1802,13 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 	local function syncInputs()
 		local UI = G.UI
 		if UI.urlIn then
-			cfg.url = U.trim(UI.urlIn.Get())
+			local nextUrl = U.trim(UI.urlIn.Get())
+			cfg.url = nextUrl ~= "" and nextUrl or G.Const.DEFAULT_URL
 		end
 		if UI.keyIn then
-			cfg.keys[G.Account.UID] = U.trim(UI.keyIn.Get())
+			local nextKey = U.trim(UI.keyIn.Get())
+			cfg.apiKey = nextKey
+			cfg.keys[G.Account.UID] = nextKey
 		end
 		if UI.hookIn then
 			cfg.webhooks[G.Account.UID] = U.trim(UI.hookIn.Get())
@@ -1852,12 +1962,17 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 							UI.hStat.Set("Last graph posted to Discord!", C.Grn)
 						end
 					end
+					if p and p.registeredAccount and G.Notify then
+						G.Notify("Account Linked", "Linked " .. LP.Name .. " to your Blue Hive account!", "ok")
+					end
 					break
 				elseif code == 401 then
-					msg = "Bad X-BSS-Key (401)"
+					msg = "Invalid/regenerated API key (401)"
+					ST.nextAt = os.time() + G.Const.SYNC_SEC
 					break
 				elseif code == 403 then
-					msg = "Wrong key for account (403)"
+					msg = tostring((p and p.error) or "Account limit reached (403)"):sub(1, 44)
+					ST.nextAt = os.time() + G.Const.SYNC_SEC
 					break
 				elseif code == 413 or code == 422 then
 					msg = tostring((p and p.error) or ("HTTP " .. code)):sub(1, 44)
@@ -1872,7 +1987,8 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 		end
 
 		if ok then
-			ST.lastSent = os.date("%H:%M")
+			ST.lastSentAt = os.time()
+			ST.lastSent = os.date("%H:%M", ST.lastSentAt)
 			ST.failStreak = 0
 			if needFull and not isTeleOnly then
 				ST.lastSnapAt = os.time()
@@ -1884,7 +2000,7 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 			if G.Buffer and (reason == "auto" or (os.time() - G.Buffer.windowStart >= 3300)) then
 				T.resetBuf(true)
 			end
-		elseif reason == "auto" then
+		elseif reason == "auto" and msg ~= "Invalid/regenerated API key (401)" and ST.nextAt <= os.time() then
 			ST.failStreak = (ST.failStreak or 0) + 1
 			local backoff = 900 * (2 ^ math.min(ST.failStreak - 1, 2))
 			if backoff > 3600 then
@@ -1892,6 +2008,8 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 			end
 			ST.nextAt = os.time() + backoff
 		end
+
+		pcall(G.SaveRuntimeState)
 
 		ST.sending = false
 		if UI.sendBtn then
@@ -2789,26 +2907,26 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 	}
 
 	local E = {
-		alert = "<:bss_alert:1474707497813282868>",
-		ban = "<:bss_ban:1474707504205402152>",
-		banfail = "<:bss_banfail:1474707512648400977>",
-		banok = "<:bss_banok:1474707521804701778>",
-		bee = "<:bss_bee:1474707526632083668>",
-		config = "<:bss_config:1474707530604351590>",
-		desktop = "<:bss_desktop:1474707539391156345>",
-		dryrun = "<:bss_dryrun:1474707541853212722>",
-		fail = "<:bss_fail:1474707458537689109>",
-		gifted = "<:bss_gifted:1474707461943595150>",
-		hive = "<:bss_hive:1474707464418099323>",
-		join = "<:bss_join:1474707467412967454>",
-		leave = "<:bss_leave:1474707469908316200>",
-		level = "<:bss_level:1474707473112895488>",
-		mobile = "<:bss_mobile:1474707476476723292>",
-		pass = "<:bss_pass:1474707478594977832>",
-		players = "<:bss_players:1474707480452927691>",
-		start = "<:bss_start:1474707483514765392>",
-		stop = "<:bss_stop:1474707492692037652>",
-		timeout = "<:bss_timeout:1474707495040712755>",
+		alert = "🚨",
+		ban = "🔨",
+		banfail = "❌",
+		banok = "✅",
+		bee = "🐝",
+		config = "⚙️",
+		desktop = "🖥️",
+		dryrun = "🧪",
+		fail = "⛔",
+		gifted = "⭐",
+		hive = "🍯",
+		join = "📥",
+		leave = "📤",
+		level = "📊",
+		mobile = "📱",
+		pass = "✅",
+		players = "👥",
+		start = "▶️",
+		stop = "⏹️",
+		timeout = "⏱️",
 	}
 
 	local function formatPlaytime(seconds)
@@ -5347,10 +5465,10 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 
 		UI.syncTab = win.mkTab("Sync", ICO.Sync)
 		local fSt = UI.syncTab.Folder("Status", false)
-		local initMsg = needSet and "Set URL & Key in Setup" or "Ready to sync"
+		local initMsg = needSet and "Set API Key in Setup (or _G.HiveMindKey)" or "Ready to sync"
 		local initCol = needSet and C.Gold or C.Grn
 		UI.stat = fSt:Label(initMsg, initCol)
-		UI.clk = fSt:Label("Last: Never  ·  Next: --:--:--", C.Mut)
+		UI.clk = fSt:Label("Last: " .. ST.lastSent .. "  ·  Next: --:--:--", C.Mut)
 		UI.gr = fSt:Label("Graph: 0m  ·  Waiting", C.Sky)
 
 		local fAc = UI.syncTab.Folder("Actions", true)
@@ -5359,10 +5477,11 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 		end, C.Gold)
 		fAc:Switch("Auto Sync (1h)", cfg.autoEnabled, function(v)
 			cfg.autoEnabled = v
-			if v then
+			if v and ST.nextAt <= os.time() then
 				ST.nextAt = os.time() + G.Const.SYNC_SEC
 			end
 			G.SaveConfig()
+			pcall(G.SaveRuntimeState)
 		end, "Pushes hive snapshot + hourly StatMonitor graph every 60 min.")
 		fAc:Switch("Record Graphs", cfg.recordGraphs, function(v)
 			cfg.recordGraphs = v
@@ -5382,7 +5501,7 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 		UI.testBtn = fHk:Button("Send Test Graph", function()
 			Net.doTest()
 		end, C.Acc)
-		UI.hStat = fHk:Label("Uses saved URL or Vercel env var.", C.Mut)
+		UI.hStat = fHk:Label("Optional: saves locally (or set in Dashboard Settings).", C.Mut)
 
 		local fLv = UI.hookTab.Folder("Live Telemetry", true)
 		UI.lF = fLv:Label("State: —", C.Txt)
@@ -5397,14 +5516,19 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 
 		UI.setTab = win.mkTab("Setup", ICO.Set)
 		local fCn = UI.setTab.Folder("Dashboard Connection", false)
-		UI.urlIn = fCn:TextBox("Ingest URL", cfg.url, function(v)
-			cfg.url = v
-			G.SaveConfig()
-		end, false)
-		UI.keyIn = fCn:TextBox("X-BSS-Key (" .. BADGE .. ")", G.GetKey(), function(v)
-			cfg.keys[UID] = v
+		UI.keyIn = fCn:TextBox("API Key (from Blue Hive)", G.GetKey(), function(v)
+			local clean = U.trim(v)
+			cfg.apiKey = clean
+			cfg.keys[UID] = clean
 			G.SaveConfig()
 		end, true)
+
+		local fAdv = UI.setTab.Folder("Advanced", true)
+		UI.urlIn = fAdv:TextBox("Ingest URL (built-in)", cfg.url, function(v)
+			local clean = U.trim(v)
+			cfg.url = clean ~= "" and clean or G.Const.DEFAULT_URL
+			G.SaveConfig()
+		end, false)
 
 		local fTl = UI.setTab.Folder("Tools", true)
 		fTl:Button("Save Local .json", function()
@@ -6169,6 +6293,12 @@ _G.BlueHiveSync._mods["init"] = function()
 		end
 		ST.cleaned = true
 		ST.alive = false
+		if G.Telemetry and type(G.Telemetry.saveBuf) == "function" then
+			pcall(G.Telemetry.saveBuf)
+		end
+		if type(G.SaveRuntimeState) == "function" then
+			pcall(G.SaveRuntimeState)
+		end
 		pcall(function()
 			MonEngine.Stop(true)
 		end)
@@ -6343,17 +6473,25 @@ _G.BlueHiveSync._mods["init"] = function()
 		end
 
 		if cfg.autoEnabled and U.trim(cfg.url) ~= "" and G.GetKey() ~= "" then
-			Net.setStatus("Initial auto-sync in 6s...", G.Theme.C.Sky)
-			Env.tWait(5)
-			if ST.alive and cfg.autoEnabled then
-				Net.doSync("auto")
+			local nowSec = os.time()
+			if ST.resumedSession and ST.lastSnapAt > 0 and ST.nextAt > nowSec then
+				Net.setStatus("Resumed · Next in " .. U.cd(ST.nextAt - nowSec), G.Theme.C.Grn)
+			else
+				local bootLabel = ST.resumedSession and "Overdue sync in 6s..." or "Initial auto-sync in 6s..."
+				Net.setStatus(bootLabel, G.Theme.C.Sky)
+				Env.tWait(5)
+				if ST.alive and cfg.autoEnabled then
+					Net.doSync("auto")
+				end
 			end
 		end
 
 		local nextBuff = os.clock() + Const.BUFF_SEC
 		local nextHoney = os.clock() + Const.HONEY_SEC
 		local nextLag = os.clock() + 5
+		local nextHeartbeat = os.clock() + 60
 
+		pcall(G.SaveRuntimeState)
 		pcall(MonLag.Tick)
 
 		while ST.alive do
@@ -6369,6 +6507,10 @@ _G.BlueHiveSync._mods["init"] = function()
 			if c >= nextHoney then
 				nextHoney = c + Const.HONEY_SEC
 				pcall(Tele.sampleHoney)
+			end
+			if c >= nextHeartbeat then
+				nextHeartbeat = c + 60
+				pcall(G.SaveRuntimeState)
 			end
 			local lagTicked = false
 			if c >= nextLag then

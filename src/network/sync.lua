@@ -13,10 +13,13 @@ local N = {}
 local function syncInputs()
 	local UI = G.UI
 	if UI.urlIn then
-		cfg.url = U.trim(UI.urlIn.Get())
+		local nextUrl = U.trim(UI.urlIn.Get())
+		cfg.url = nextUrl ~= "" and nextUrl or G.Const.DEFAULT_URL
 	end
 	if UI.keyIn then
-		cfg.keys[G.Account.UID] = U.trim(UI.keyIn.Get())
+		local nextKey = U.trim(UI.keyIn.Get())
+		cfg.apiKey = nextKey
+		cfg.keys[G.Account.UID] = nextKey
 	end
 	if UI.hookIn then
 		cfg.webhooks[G.Account.UID] = U.trim(UI.hookIn.Get())
@@ -170,12 +173,17 @@ function N.doSync(reason)
 						UI.hStat.Set("Last graph posted to Discord!", C.Grn)
 					end
 				end
+				if p and p.registeredAccount and G.Notify then
+					G.Notify("Account Linked", "Linked " .. LP.Name .. " to your Blue Hive account!", "ok")
+				end
 				break
 			elseif code == 401 then
-				msg = "Bad X-BSS-Key (401)"
+				msg = "Invalid/regenerated API key (401)"
+				ST.nextAt = os.time() + G.Const.SYNC_SEC
 				break
 			elseif code == 403 then
-				msg = "Wrong key for account (403)"
+				msg = tostring((p and p.error) or "Account limit reached (403)"):sub(1, 44)
+				ST.nextAt = os.time() + G.Const.SYNC_SEC
 				break
 			elseif code == 413 or code == 422 then
 				msg = tostring((p and p.error) or ("HTTP " .. code)):sub(1, 44)
@@ -190,7 +198,8 @@ function N.doSync(reason)
 	end
 
 	if ok then
-		ST.lastSent = os.date("%H:%M")
+		ST.lastSentAt = os.time()
+		ST.lastSent = os.date("%H:%M", ST.lastSentAt)
 		ST.failStreak = 0
 		if needFull and not isTeleOnly then
 			ST.lastSnapAt = os.time()
@@ -202,7 +211,7 @@ function N.doSync(reason)
 		if G.Buffer and (reason == "auto" or (os.time() - G.Buffer.windowStart >= 3300)) then
 			T.resetBuf(true)
 		end
-	elseif reason == "auto" then
+	elseif reason == "auto" and msg ~= "Invalid/regenerated API key (401)" and ST.nextAt <= os.time() then
 		ST.failStreak = (ST.failStreak or 0) + 1
 		local backoff = 900 * (2 ^ math.min(ST.failStreak - 1, 2))
 		if backoff > 3600 then
@@ -210,6 +219,8 @@ function N.doSync(reason)
 		end
 		ST.nextAt = os.time() + backoff
 	end
+
+	pcall(G.SaveRuntimeState)
 
 	ST.sending = false
 	if UI.sendBtn then

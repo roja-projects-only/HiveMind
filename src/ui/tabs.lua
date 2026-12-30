@@ -18,10 +18,10 @@ function Tabs.build(win, buildMonitorTabFn)
 
 	UI.syncTab = win.mkTab("Sync", ICO.Sync)
 	local fSt = UI.syncTab.Folder("Status", false)
-	local initMsg = needSet and "Set URL & Key in Setup" or "Ready to sync"
+	local initMsg = needSet and "Set API Key in Setup (or _G.HiveMindKey)" or "Ready to sync"
 	local initCol = needSet and C.Gold or C.Grn
 	UI.stat = fSt:Label(initMsg, initCol)
-	UI.clk = fSt:Label("Last: Never  ·  Next: --:--:--", C.Mut)
+	UI.clk = fSt:Label("Last: " .. ST.lastSent .. "  ·  Next: --:--:--", C.Mut)
 	UI.gr = fSt:Label("Graph: 0m  ·  Waiting", C.Sky)
 
 	local fAc = UI.syncTab.Folder("Actions", true)
@@ -30,10 +30,11 @@ function Tabs.build(win, buildMonitorTabFn)
 	end, C.Gold)
 	fAc:Switch("Auto Sync (1h)", cfg.autoEnabled, function(v)
 		cfg.autoEnabled = v
-		if v then
+		if v and ST.nextAt <= os.time() then
 			ST.nextAt = os.time() + G.Const.SYNC_SEC
 		end
 		G.SaveConfig()
+		pcall(G.SaveRuntimeState)
 	end, "Pushes hive snapshot + hourly StatMonitor graph every 60 min.")
 	fAc:Switch("Record Graphs", cfg.recordGraphs, function(v)
 		cfg.recordGraphs = v
@@ -53,7 +54,7 @@ function Tabs.build(win, buildMonitorTabFn)
 	UI.testBtn = fHk:Button("Send Test Graph", function()
 		Net.doTest()
 	end, C.Acc)
-	UI.hStat = fHk:Label("Uses saved URL or Vercel env var.", C.Mut)
+	UI.hStat = fHk:Label("Optional: saves locally (or set in Dashboard Settings).", C.Mut)
 
 	local fLv = UI.hookTab.Folder("Live Telemetry", true)
 	UI.lF = fLv:Label("State: —", C.Txt)
@@ -68,14 +69,19 @@ function Tabs.build(win, buildMonitorTabFn)
 
 	UI.setTab = win.mkTab("Setup", ICO.Set)
 	local fCn = UI.setTab.Folder("Dashboard Connection", false)
-	UI.urlIn = fCn:TextBox("Ingest URL", cfg.url, function(v)
-		cfg.url = v
-		G.SaveConfig()
-	end, false)
-	UI.keyIn = fCn:TextBox("X-BSS-Key (" .. BADGE .. ")", G.GetKey(), function(v)
-		cfg.keys[UID] = v
+	UI.keyIn = fCn:TextBox("API Key (from Blue Hive)", G.GetKey(), function(v)
+		local clean = U.trim(v)
+		cfg.apiKey = clean
+		cfg.keys[UID] = clean
 		G.SaveConfig()
 	end, true)
+
+	local fAdv = UI.setTab.Folder("Advanced", true)
+	UI.urlIn = fAdv:TextBox("Ingest URL (built-in)", cfg.url, function(v)
+		local clean = U.trim(v)
+		cfg.url = clean ~= "" and clean or G.Const.DEFAULT_URL
+		G.SaveConfig()
+	end, false)
 
 	local fTl = UI.setTab.Folder("Tools", true)
 	fTl:Button("Save Local .json", function()

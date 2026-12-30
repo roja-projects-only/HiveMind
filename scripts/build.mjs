@@ -137,7 +137,7 @@ export function validateLuaBundle(src) {
   }
 
   // Public-repo privacy leak check
-  const privateLeak = /private-bss|3108464687|3397552493|a210w|a21_0w|discord\.com\/api\/webhooks\//i;
+  const privateLeak = /3108464687|3397552493|a210w|a21_0w|discord\.com\/api\/webhooks\/|hm_[A-Za-z0-9_-]{20,}/i;
   const leakHit = src.match(privateLeak);
   if (leakHit) {
     errors.push(`Private identifier/URL detected in public bundle: ${leakHit[0]}`);

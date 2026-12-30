@@ -93,13 +93,16 @@ G.Account = {
 }
 
 G.Const = {
-	VERSION = "2.0.0",
-	DEFAULT_URL = "",
+	VERSION = "2.1.0",
+	DEFAULT_URL = "https://private-bss.vercel.app/api/ingest",
 	CFG_FILE = "bss_sync_config.json",
+	STATE_FILE = "bss_sync_state_" .. UID .. ".json",
 	LEGACY_MONITOR_CFG = "BSS-Monitor/config.json",
 	BUF_FILE = "bss_telemetry_buf_" .. UID .. ".json",
 	SYNC_SEC = 3600,
 	SNAP_SEC = 14400,
+	INACTIVITY_RESET_SEC = 1800,
+	MAX_BUFFER_AGE_SEC = 7200,
 	BUFF_SEC = 6,
 	HONEY_SEC = 60,
 }
@@ -111,9 +114,12 @@ G.State = {
 	testing = false,
 	nextAt = os.time() + G.Const.SYNC_SEC,
 	lastSent = "Never",
+	lastSentAt = 0,
 	lastSnapAt = 0,
 	lastSnapSig = "",
 	failStreak = 0,
+	resumedSession = false,
+	rejoinedServer = false,
 	cleaned = false,
 }
 

@@ -35,22 +35,32 @@ function T.newBuf(o12, ss, sl)
 	}
 end
 
+local function saveBufNow()
+	if G.Buffer then
+		U.writeJson(Const.BUF_FILE, G.Buffer)
+	end
+end
+
 local restored = U.readJson(Const.BUF_FILE)
-if restored and type(restored.windowStart) == "number" and (os.time() - restored.windowStart <= 4500) then
+local maxBufAge = Const.MAX_BUFFER_AGE_SEC or 7200
+if G.State.resumedSession and restored and type(restored.windowStart) == "number" and (os.time() - restored.windowStart <= maxBufAge) then
 	local listKeys = { "lastBuffVals", "buffs", "backpack", "statusChanges", "fields", "honeyPerMin", "honey12h", "startCounters" }
 	for i = 1, #listKeys do
 		local k = listKeys[i]
 		restored[k] = restored[k] or {}
 	end
+	if G.State.rejoinedServer then
+		restored.disconnects = (tonumber(restored.disconnects) or 0) + 1
+	end
 	G.Buffer = restored
+	saveBufNow()
 else
 	G.Buffer = T.newBuf()
+	saveBufNow()
 end
 
 function T.saveBuf()
-	if G.Buffer then
-		U.writeJson(Const.BUF_FILE, G.Buffer)
-	end
+	saveBufNow()
 end
 
 function T.resetBuf(keep)

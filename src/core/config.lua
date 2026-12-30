@@ -47,6 +47,7 @@ end
 
 local cfg = {
 	url = G.Const.DEFAULT_URL,
+	apiKey = "",
 	keys = {},
 	webhooks = {},
 	autoEnabled = true,
@@ -261,9 +262,13 @@ if type(_G.BSSMonitorConfig) == "table" then
 end
 
 local saved = U.readJson(CFG_FILE)
+local keyDirty = false
 if saved then
 	if type(saved.url) == "string" and U.trim(saved.url) ~= "" then
 		cfg.url = U.trim(saved.url)
+	end
+	if type(saved.apiKey) == "string" then
+		cfg.apiKey = U.trim(saved.apiKey)
 	end
 	if type(saved.keys) == "table" then
 		cfg.keys = saved.keys
@@ -280,12 +285,33 @@ if saved then
 	end
 end
 
+if U.trim(cfg.url) == "" then
+	cfg.url = G.Const.DEFAULT_URL
+end
+
+-- Apply personalized 1-line loader overrides (_G.HiveMindKey / _G.HiveMindUrl)
+if type(_G.HiveMindKey) == "string" then
+	local injectedKey = U.trim(_G.HiveMindKey)
+	if injectedKey ~= "" and injectedKey ~= cfg.apiKey then
+		cfg.apiKey = injectedKey
+		keyDirty = true
+	end
+end
+if type(_G.HiveMindUrl) == "string" then
+	local injectedUrl = U.trim(_G.HiveMindUrl)
+	if injectedUrl ~= "" and injectedUrl ~= cfg.url then
+		cfg.url = injectedUrl
+		keyDirty = true
+	end
+end
+
 G.Config = cfg
 
 function G.SaveConfig()
 	local m = cfg.monitor
 	return U.writeJson(CFG_FILE, {
 		url = U.trim(cfg.url),
+		apiKey = U.trim(cfg.apiKey),
 		keys = cfg.keys,
 		webhooks = cfg.webhooks,
 		autoEnabled = cfg.autoEnabled == true,
@@ -323,6 +349,67 @@ function G.SaveConfig()
 	})
 end
 
+if keyDirty then
+	G.SaveConfig()
+end
+
+-- Runtime state persistence (retains nextAt across re-executions; resets after 30m inactivity)
+function G.SaveRuntimeState()
+	local ST = G.State
+	if not ST then
+		return false
+	end
+	return U.writeJson(G.Const.STATE_FILE, {
+		nextAt = tonumber(ST.nextAt) or (os.time() + G.Const.SYNC_SEC),
+		lastActiveAt = os.time(),
+		lastSentAt = tonumber(ST.lastSentAt) or 0,
+		lastSnapAt = tonumber(ST.lastSnapAt) or 0,
+		lastSnapSig = type(ST.lastSnapSig) == "string" and ST.lastSnapSig or "",
+		failStreak = tonumber(ST.failStreak) or 0,
+		lastJobId = tostring(game.JobId or ""),
+	})
+end
+
+local function loadRuntimeState()
+	local ST = G.State
+	local now = os.time()
+	local savedSt = U.readJson(G.Const.STATE_FILE)
+	if not savedSt or type(savedSt.lastActiveAt) ~= "number" then
+		ST.resumedSession = false
+		return
+	end
+	local gap = now - savedSt.lastActiveAt
+	if gap >= -60 and gap <= G.Const.INACTIVITY_RESET_SEC then
+		ST.resumedSession = true
+		local restoredNext = tonumber(savedSt.nextAt) or (now + G.Const.SYNC_SEC)
+		if restoredNext > now + G.Const.SYNC_SEC then
+			restoredNext = now + G.Const.SYNC_SEC
+		end
+		ST.nextAt = restoredNext
+		ST.lastSentAt = tonumber(savedSt.lastSentAt) or 0
+		if ST.lastSentAt > 0 then
+			ST.lastSent = os.date("%H:%M", ST.lastSentAt)
+		end
+		ST.lastSnapAt = tonumber(savedSt.lastSnapAt) or 0
+		ST.lastSnapSig = type(savedSt.lastSnapSig) == "string" and savedSt.lastSnapSig or ""
+		ST.failStreak = tonumber(savedSt.failStreak) or 0
+		local prevJob = type(savedSt.lastJobId) == "string" and savedSt.lastJobId or ""
+		local curJob = tostring(game.JobId or "")
+		if prevJob ~= "" and curJob ~= "" and prevJob ~= curJob then
+			ST.rejoinedServer = true
+		end
+	else
+		ST.resumedSession = false
+		ST.nextAt = now + G.Const.SYNC_SEC
+		ST.lastSentAt = 0
+		ST.lastSnapAt = 0
+		ST.lastSnapSig = ""
+		ST.failStreak = 0
+	end
+end
+
+loadRuntimeState()
+
 if saved and type(saved.monitor) == "table" then
 	G.ApplyMonitorTable(saved.monitor)
 else
@@ -338,6 +425,10 @@ else
 end
 
 function G.GetKey()
+	local shared = U.trim(cfg.apiKey or "")
+	if shared ~= "" then
+		return shared
+	end
 	return U.trim((cfg.keys and cfg.keys[UID]) or "")
 end
 

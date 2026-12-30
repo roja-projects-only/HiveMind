@@ -42,6 +42,12 @@ local function cleanup()
 	end
 	ST.cleaned = true
 	ST.alive = false
+	if G.Telemetry and type(G.Telemetry.saveBuf) == "function" then
+		pcall(G.Telemetry.saveBuf)
+	end
+	if type(G.SaveRuntimeState) == "function" then
+		pcall(G.SaveRuntimeState)
+	end
 	pcall(function()
 		MonEngine.Stop(true)
 	end)
@@ -216,17 +222,25 @@ Env.tSpawn(function()
 	end
 
 	if cfg.autoEnabled and U.trim(cfg.url) ~= "" and G.GetKey() ~= "" then
-		Net.setStatus("Initial auto-sync in 6s...", G.Theme.C.Sky)
-		Env.tWait(5)
-		if ST.alive and cfg.autoEnabled then
-			Net.doSync("auto")
+		local nowSec = os.time()
+		if ST.resumedSession and ST.lastSnapAt > 0 and ST.nextAt > nowSec then
+			Net.setStatus("Resumed · Next in " .. U.cd(ST.nextAt - nowSec), G.Theme.C.Grn)
+		else
+			local bootLabel = ST.resumedSession and "Overdue sync in 6s..." or "Initial auto-sync in 6s..."
+			Net.setStatus(bootLabel, G.Theme.C.Sky)
+			Env.tWait(5)
+			if ST.alive and cfg.autoEnabled then
+				Net.doSync("auto")
+			end
 		end
 	end
 
 	local nextBuff = os.clock() + Const.BUFF_SEC
 	local nextHoney = os.clock() + Const.HONEY_SEC
 	local nextLag = os.clock() + 5
+	local nextHeartbeat = os.clock() + 60
 
+	pcall(G.SaveRuntimeState)
 	pcall(MonLag.Tick)
 
 	while ST.alive do
@@ -242,6 +256,10 @@ Env.tSpawn(function()
 		if c >= nextHoney then
 			nextHoney = c + Const.HONEY_SEC
 			pcall(Tele.sampleHoney)
+		end
+		if c >= nextHeartbeat then
+			nextHeartbeat = c + 60
+			pcall(G.SaveRuntimeState)
 		end
 		local lagTicked = false
 		if c >= nextLag then
