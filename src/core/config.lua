@@ -40,6 +40,9 @@ local function defaultMonitor()
 		lagFpsThreshold = 0,
 		lagDuration = 20,
 		lagCooldown = 600,
+		autoResetOnLag = false,
+		maxUptimeResetHours = 0,
+		vipServerId = "",
 		autoLeaveOnReset = true,
 		announceResetInChat = true,
 	}
@@ -237,6 +240,24 @@ function G.ApplyMonitorTable(tbl)
 		m.lagCooldown = clampInt(v, 60, 3600, m.lagCooldown)
 	end
 
+	v, has = pick(tbl, "autoResetOnLag", "AUTO_RESET_ON_LAG")
+	if has and type(v) == "boolean" then
+		m.autoResetOnLag = v
+	end
+
+	v, has = pick(tbl, "maxUptimeResetHours", "MAX_UPTIME_RESET_HOURS")
+	if has then
+		m.maxUptimeResetHours = clampInt(v, 0, 48, m.maxUptimeResetHours)
+	end
+
+	v, has = pick(tbl, "vipServerId", "VIP_SERVER_ID")
+	if has and type(v) == "string" then
+		local cleanId = U.trim(v)
+		if cleanId == "" or string.match(cleanId, "^%d+$") then
+			m.vipServerId = cleanId
+		end
+	end
+
 	v, has = pick(tbl, "autoLeaveOnReset", "AUTO_LEAVE_ON_RESET")
 	if has and type(v) == "boolean" then
 		m.autoLeaveOnReset = v
@@ -343,6 +364,9 @@ function G.SaveConfig()
 			lagFpsThreshold = m.lagFpsThreshold,
 			lagDuration = m.lagDuration,
 			lagCooldown = m.lagCooldown,
+			autoResetOnLag = m.autoResetOnLag == true,
+			maxUptimeResetHours = m.maxUptimeResetHours,
+			vipServerId = U.trim(m.vipServerId or ""),
 			autoLeaveOnReset = m.autoLeaveOnReset == true,
 			announceResetInChat = m.announceResetInChat == true,
 		},

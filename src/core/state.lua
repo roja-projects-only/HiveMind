@@ -93,7 +93,7 @@ G.Account = {
 }
 
 G.Const = {
-	VERSION = "2.2.0",
+	VERSION = "2.2.1",
 	DEFAULT_URL = "https://private-bss.vercel.app/api/ingest",
 	CFG_FILE = "bss_sync_config.json",
 	STATE_FILE = "bss_sync_state_" .. UID .. ".json",

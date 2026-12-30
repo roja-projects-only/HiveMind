@@ -15,6 +15,7 @@ local Lag = {
 
 local lagStartAt = nil
 local lastAlertAt = 0
+local lastUptimeResetAt = 0
 local alertInFlight = false
 
 local function mcfg()
@@ -105,6 +106,8 @@ function Lag.GetSnapshot()
 		sustainedSec = Lag.SustainedSec,
 		isResetting = Lag.IsResetting,
 		lastAlertAt = lastAlertAt,
+		autoResetOnLag = (mcfg().autoResetOnLag == true),
+		maxUptimeResetHours = tonumber(mcfg().maxUptimeResetHours) or 0,
 	}
 end
 
@@ -123,50 +126,71 @@ function Lag.Tick()
 		lagStartAt = nil
 		Lag.IsLagging = false
 		Lag.SustainedSec = 0
-		return Lag.GetSnapshot()
+	else
+		local pingHigh = pingMs >= (m.lagPingThreshold or 500)
+		local fpsLimit = m.lagFpsThreshold or 0
+		local fpsLow = (fpsLimit > 0 and physFps > 0 and physFps <= fpsLimit)
+		local laggingNow = pingHigh or fpsLow
+
+		if laggingNow then
+			local now = os.clock()
+			if not lagStartAt then
+				lagStartAt = now
+			end
+			local sustained = math.floor(now - lagStartAt)
+			Lag.IsLagging = true
+			Lag.SustainedSec = sustained
+
+			local needSec = m.lagDuration or 20
+			local cooldown = m.lagCooldown or 600
+			local cooldownReady = (lastAlertAt == 0) or ((now - lastAlertAt) >= cooldown)
+
+			if sustained >= needSec and not alertInFlight and cooldownReady then
+				alertInFlight = true
+				lastAlertAt = now
+				log("Ban", string.format("Server lag detected (Ping: %dms, PhysFPS: %d, %ds) — sending 3x Discord alert", pingMs, physFps, sustained))
+				if G.Notify then
+					G.Notify("Server Lag Detected", string.format("Ping %dms · PhysFPS %d — alerting Discord 3x!", pingMs, physFps), "err")
+				end
+				local pCount = #Players:GetPlayers()
+				local maxP = m.maxPlayers or 6
+				local shouldAutoReset = (m.autoResetOnLag == true)
+				Env.tSpawn(function()
+					local hook = G.Monitor.Webhook
+					if hook then
+						pcall(function()
+							hook.SendLagAlertBurst(pingMs, physFps, upStr, sustained, pCount, maxP, false)
+						end)
+					end
+					if shouldAutoReset and G.State.alive and not Lag.IsResetting then
+						Env.tWait(2)
+						if G.State.alive and not Lag.IsResetting then
+							Lag.ResetServer(nil, string.format("sustained lag (%dms)", pingMs))
+						end
+					end
+					alertInFlight = false
+				end)
+			end
+		else
+			lagStartAt = nil
+			Lag.IsLagging = false
+			Lag.SustainedSec = 0
+		end
 	end
 
-	local pingHigh = pingMs >= (m.lagPingThreshold or 500)
-	local fpsLimit = m.lagFpsThreshold or 0
-	local fpsLow = (fpsLimit > 0 and physFps > 0 and physFps <= fpsLimit)
-	local laggingNow = pingHigh or fpsLow
-
-	if laggingNow then
+	-- Scheduled max-uptime reset (independent of lagDetectEnabled)
+	local maxHrs = tonumber(m.maxUptimeResetHours) or 0
+	if maxHrs > 0 and upSec >= (maxHrs * 3600) and not Lag.IsResetting then
 		local now = os.clock()
-		if not lagStartAt then
-			lagStartAt = now
-		end
-		local sustained = math.floor(now - lagStartAt)
-		Lag.IsLagging = true
-		Lag.SustainedSec = sustained
-
-		local needSec = m.lagDuration or 20
-		local cooldown = m.lagCooldown or 600
-		local cooldownReady = (lastAlertAt == 0) or ((now - lastAlertAt) >= cooldown)
-
-		if sustained >= needSec and not alertInFlight and cooldownReady then
-			alertInFlight = true
-			lastAlertAt = now
-			log("Ban", string.format("Server lag detected (Ping: %dms, PhysFPS: %d, %ds) — sending 3x Discord alert", pingMs, physFps, sustained))
+		local upCooldown = math.max(1800, m.lagCooldown or 600)
+		if lastUptimeResetAt == 0 or (now - lastUptimeResetAt) >= upCooldown then
+			lastUptimeResetAt = now
+			log("Ban", string.format("Server uptime reached %dh (%s) — starting scheduled VIP server reset", maxHrs, upStr))
 			if G.Notify then
-				G.Notify("Server Lag Detected", string.format("Ping %dms · PhysFPS %d — alerting Discord 3x!", pingMs, physFps), "err")
+				G.Notify("Scheduled Server Reset", "Server uptime reached " .. tostring(maxHrs) .. "h — resetting VIP server.", "warn")
 			end
-			local pCount = #Players:GetPlayers()
-			local maxP = m.maxPlayers or 6
-			Env.tSpawn(function()
-				local hook = G.Monitor.Webhook
-				if hook then
-					pcall(function()
-						hook.SendLagAlertBurst(pingMs, physFps, upStr, sustained, pCount, maxP, false)
-					end)
-				end
-				alertInFlight = false
-			end)
+			Lag.ResetServer(nil, string.format("max uptime (%dh)", maxHrs))
 		end
-	else
-		lagStartAt = nil
-		Lag.IsLagging = false
-		Lag.SustainedSec = 0
 	end
 
 	return Lag.GetSnapshot()
@@ -200,7 +224,7 @@ function Lag.SendTestAlert()
 	return okRes, okRes and "Sent 3 test lag pings!" or tostring(msg)
 end
 
-function Lag.ResetServer(forceAutoLeave)
+function Lag.ResetServer(forceAutoLeave, reasonText)
 	if Lag.IsResetting then
 		return false, "Reset already in progress"
 	end
@@ -240,13 +264,17 @@ function Lag.ResetServer(forceAutoLeave)
 
 		if hook and G.IsMonitorWebhookConfigured() then
 			pcall(function()
-				hook.SendServerResetNotification(#targets, autoLeave)
+				hook.SendServerResetNotification(#targets, autoLeave, reasonText)
 			end)
 		end
 
 		if m.announceResetInChat and #targets > 0 and chat then
+			local notice = "Server is lagging! Kicking everyone to reset VIP server — please rejoin in 15s!"
+			if type(reasonText) == "string" and reasonText ~= "" then
+				notice = "Server reset (" .. reasonText .. ")! Kicking everyone to refresh VIP server — please rejoin in 15s!"
+			end
 			pcall(function()
-				chat.SendMessage("Server is lagging! Kicking everyone to reset VIP server — please rejoin in 15s!")
+				chat.SendMessage(notice)
 			end)
 		end
 

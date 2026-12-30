@@ -256,6 +256,30 @@ function ConfigTab.build(win)
 		mcfg.announceResetInChat = v
 		G.SaveConfig()
 	end, "Warns players in chat before kicking everyone to reset the server.")
+	fLagCfg:Switch("Auto-Reset on Sustained Lag", mcfg.autoResetOnLag, function(v)
+		mcfg.autoResetOnLag = v
+		G.SaveConfig()
+		if UI.UpdateMonitor then
+			UI.UpdateMonitor()
+		end
+	end, "Automatically runs Kick All & Reset 2s after the 3x lag alert burst.")
+	fLagCfg:NumberInput("Max Uptime Reset (h, 0=off)", mcfg.maxUptimeResetHours, 0, 48, false, function(n)
+		mcfg.maxUptimeResetHours = n
+		G.SaveConfig()
+		if UI.UpdateMonitor then
+			UI.UpdateMonitor()
+		end
+	end)
+	fLagCfg:TextBox("VIP Server ID (1-Tap Link)", mcfg.vipServerId, function(v)
+		if v ~= "" and not string.match(v, "^%d+$") then
+			if G.Notify then
+				G.Notify("VIP Server ID", "Enter numbers only from the Configure URL.", "err")
+			end
+			return
+		end
+		mcfg.vipServerId = v
+		G.SaveConfig()
+	end, false)
 
 	local fPlat = UI.cfgTab.Folder("Platform & Mobile", true, false)
 	fPlat:CycleButton("Platform Mode", {

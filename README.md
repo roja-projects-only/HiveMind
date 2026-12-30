@@ -21,8 +21,8 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/roja-projects-only/Hi
 4. **Monitor tab (VIP Server Hosts):**
    - If you previously used standalone `BSS-Monitor`, existing settings in `BSS-Monitor/config.json` (rules, timing, whitelist, Monitor webhook URL, Discord User ID) are **auto-migrated** into `bss_sync_config.json` on first run.
    - Monitor loads **PAUSED** (previewing live server hives without sending alerts or commands). Click **Start Monitor** (or toggle **Auto-Start on Load** in **Config**) to begin enforcement.
-   - View live players, kicked/banned list, live controls, and **Server Health & Reset** (2-tap kick-all reset).
-5. **Webhooks tab:** Configure **both** optional Discord webhooks in one place — **StatMonitor Graph** (`Send Test Graph`) and **VIP Monitor & Lag** (`Send Test Alert`, `Test Lag Alert (3x)`).
+   - View live players, kicked/banned list, live controls, and **Server Health & Reset** (2-tap kick-all reset, optional **Auto-Reset on Sustained Lag**, and **Max Uptime Reset** in **Config**).
+5. **Webhooks tab:** Configure **both** optional Discord webhooks in one place — **StatMonitor Graph** (`Send Test Graph`) and **VIP Monitor & Lag** (`Send Test Alert`, `Test Lag Alert (3x)`). Set an optional **VIP Server ID** in **Config → Lag & Reset Settings** to include a 1-tap Roblox Private Server Configure link in Discord alerts.
 6. **Logs tab:** Unified **Activity Logs** (Sync + Monitor, `Log Level`, `Clear Logs`) plus **Dev & Diagnostics** (`Save Local Hive .json`, `Reset Hour Buffer`, `Test Chat`).
 
 - **PC Hide/Show:** `;` (Semicolon)

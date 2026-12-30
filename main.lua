@@ -128,7 +128,7 @@ _G.BlueHiveSync._mods["core/state"] = function()
 	}
 
 	G.Const = {
-		VERSION = "2.2.0",
+		VERSION = "2.2.1",
 		DEFAULT_URL = "https://private-bss.vercel.app/api/ingest",
 		CFG_FILE = "bss_sync_config.json",
 		STATE_FILE = "bss_sync_state_" .. UID .. ".json",
@@ -532,6 +532,9 @@ _G.BlueHiveSync._mods["core/config"] = function()
 			lagFpsThreshold = 0,
 			lagDuration = 20,
 			lagCooldown = 600,
+			autoResetOnLag = false,
+			maxUptimeResetHours = 0,
+			vipServerId = "",
 			autoLeaveOnReset = true,
 			announceResetInChat = true,
 		}
@@ -729,6 +732,24 @@ _G.BlueHiveSync._mods["core/config"] = function()
 			m.lagCooldown = clampInt(v, 60, 3600, m.lagCooldown)
 		end
 
+		v, has = pick(tbl, "autoResetOnLag", "AUTO_RESET_ON_LAG")
+		if has and type(v) == "boolean" then
+			m.autoResetOnLag = v
+		end
+
+		v, has = pick(tbl, "maxUptimeResetHours", "MAX_UPTIME_RESET_HOURS")
+		if has then
+			m.maxUptimeResetHours = clampInt(v, 0, 48, m.maxUptimeResetHours)
+		end
+
+		v, has = pick(tbl, "vipServerId", "VIP_SERVER_ID")
+		if has and type(v) == "string" then
+			local cleanId = U.trim(v)
+			if cleanId == "" or string.match(cleanId, "^%d+$") then
+				m.vipServerId = cleanId
+			end
+		end
+
 		v, has = pick(tbl, "autoLeaveOnReset", "AUTO_LEAVE_ON_RESET")
 		if has and type(v) == "boolean" then
 			m.autoLeaveOnReset = v
@@ -835,6 +856,9 @@ _G.BlueHiveSync._mods["core/config"] = function()
 				lagFpsThreshold = m.lagFpsThreshold,
 				lagDuration = m.lagDuration,
 				lagCooldown = m.lagCooldown,
+				autoResetOnLag = m.autoResetOnLag == true,
+				maxUptimeResetHours = m.maxUptimeResetHours,
+				vipServerId = U.trim(m.vipServerId or ""),
 				autoLeaveOnReset = m.autoLeaveOnReset == true,
 				announceResetInChat = m.announceResetInChat == true,
 			},
@@ -3360,12 +3384,28 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 		return Webhook.Send(embed)
 	end
 
+	local function configureLinkField()
+		local id = U.trim((G.Config and G.Config.monitor and G.Config.monitor.vipServerId) or "")
+		if id ~= "" and string.match(id, "^%d+$") then
+			return {
+				name = "🔧 Quick Configure",
+				value = "[Open Private Server Configure](https://www.roblox.com/private-server/configure/" .. id .. ")",
+				inline = false,
+			}
+		end
+		return nil
+	end
+
 	function Webhook.SendTestNotification()
 		local embed = {
 			title = "🧪 Monitor Webhook Test",
 			color = Webhook.COLORS.GREEN,
 			description = "HiveMind VIP Server Monitor webhook delivery is working!",
 		}
+		local linkField = configureLinkField()
+		if linkField then
+			embed.fields = U.arr({ linkField })
+		end
 		return Webhook.Send(embed)
 	end
 
@@ -3377,20 +3417,32 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 		local uid = U.trim(G.Config.monitor.discordUserId)
 		local mention = (uid ~= "") and ("<@" .. uid .. "> ") or ""
 		local tag = isTest and "[TEST] " or ""
+		local autoOn = (G.Config.monitor.autoResetOnLag == true)
+
+		local desc = "Sustained server lag detected. Open **HiveMind → Monitor → Server Health & Reset** to kick everyone and reset the VIP server."
+		if isTest then
+			desc = "This is a test of the 3-ping server lag alert burst."
+		elseif autoOn then
+			desc = "Sustained server lag detected — **Auto-Reset is ON** and will kick everyone to refresh the VIP server."
+		end
+
+		local fields = {
+			{ name = "Ping", value = string.format("`%d ms`", pingMs or 0), inline = true },
+			{ name = "Physics FPS", value = string.format("`%d`", physFps or 0), inline = true },
+			{ name = "Server Uptime", value = "`" .. tostring(uptimeStr or "—") .. "`", inline = true },
+			{ name = E.players .. " Players", value = string.format("`%d / %d`", playerCount or 0, maxPlayers or 6), inline = true },
+			{ name = "Sustained", value = isTest and "`Manual test`" or string.format("`%ds`", sustainedSec or 0), inline = true },
+		}
+		local linkField = configureLinkField()
+		if linkField then
+			fields[#fields + 1] = linkField
+		end
 
 		local embed = {
 			title = E.alert .. (isTest and "  TEST — Server Lag Alert" or "  Server Lag Detected — Reset Recommended"),
 			color = isTest and Webhook.COLORS.ORANGE or Webhook.COLORS.RED,
-			description = isTest
-				and "This is a test of the 3-ping server lag alert burst."
-				or "Sustained server lag detected. Open **HiveMind → Monitor → Server Health & Reset** to kick everyone and reset the VIP server.",
-			fields = U.arr({
-				{ name = "Ping", value = string.format("`%d ms`", pingMs or 0), inline = true },
-				{ name = "Physics FPS", value = string.format("`%d`", physFps or 0), inline = true },
-				{ name = "Server Uptime", value = "`" .. tostring(uptimeStr or "—") .. "`", inline = true },
-				{ name = E.players .. " Players", value = string.format("`%d / %d`", playerCount or 0, maxPlayers or 6), inline = true },
-				{ name = "Sustained", value = isTest and "`Manual test`" or string.format("`%ds`", sustainedSec or 0), inline = true },
-			}),
+			description = desc,
+			fields = U.arr(fields),
 		}
 
 		local ok1, msg1 = Webhook.Send(embed, mention .. "🚨 " .. tag .. string.format("Server lag detected! Ping: %dms (1/3)", pingMs or 0))
@@ -3401,7 +3453,7 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 		return ok1, msg1
 	end
 
-	function Webhook.SendServerResetNotification(targetCount, autoLeave)
+	function Webhook.SendServerResetNotification(targetCount, autoLeave, reasonText)
 		local embed = {
 			title = E.alert .. "  VIP Server Reset Started",
 			color = Webhook.COLORS.ORANGE,
@@ -3411,6 +3463,21 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 				autoLeave and " Host will leave afterward." or " Host will stay in server."
 			),
 		}
+		local fields = {}
+		if type(reasonText) == "string" and reasonText ~= "" then
+			fields[#fields + 1] = {
+				name = "Reason",
+				value = "`" .. reasonText .. "`",
+				inline = true,
+			}
+		end
+		local linkField = configureLinkField()
+		if linkField then
+			fields[#fields + 1] = linkField
+		end
+		if #fields > 0 then
+			embed.fields = U.arr(fields)
+		end
 		return Webhook.Send(embed)
 	end
 
@@ -4356,6 +4423,7 @@ _G.BlueHiveSync._mods["monitor/lag"] = function()
 
 	local lagStartAt = nil
 	local lastAlertAt = 0
+	local lastUptimeResetAt = 0
 	local alertInFlight = false
 
 	local function mcfg()
@@ -4446,6 +4514,8 @@ _G.BlueHiveSync._mods["monitor/lag"] = function()
 			sustainedSec = Lag.SustainedSec,
 			isResetting = Lag.IsResetting,
 			lastAlertAt = lastAlertAt,
+			autoResetOnLag = (mcfg().autoResetOnLag == true),
+			maxUptimeResetHours = tonumber(mcfg().maxUptimeResetHours) or 0,
 		}
 	end
 
@@ -4464,50 +4534,71 @@ _G.BlueHiveSync._mods["monitor/lag"] = function()
 			lagStartAt = nil
 			Lag.IsLagging = false
 			Lag.SustainedSec = 0
-			return Lag.GetSnapshot()
+		else
+			local pingHigh = pingMs >= (m.lagPingThreshold or 500)
+			local fpsLimit = m.lagFpsThreshold or 0
+			local fpsLow = (fpsLimit > 0 and physFps > 0 and physFps <= fpsLimit)
+			local laggingNow = pingHigh or fpsLow
+
+			if laggingNow then
+				local now = os.clock()
+				if not lagStartAt then
+					lagStartAt = now
+				end
+				local sustained = math.floor(now - lagStartAt)
+				Lag.IsLagging = true
+				Lag.SustainedSec = sustained
+
+				local needSec = m.lagDuration or 20
+				local cooldown = m.lagCooldown or 600
+				local cooldownReady = (lastAlertAt == 0) or ((now - lastAlertAt) >= cooldown)
+
+				if sustained >= needSec and not alertInFlight and cooldownReady then
+					alertInFlight = true
+					lastAlertAt = now
+					log("Ban", string.format("Server lag detected (Ping: %dms, PhysFPS: %d, %ds) — sending 3x Discord alert", pingMs, physFps, sustained))
+					if G.Notify then
+						G.Notify("Server Lag Detected", string.format("Ping %dms · PhysFPS %d — alerting Discord 3x!", pingMs, physFps), "err")
+					end
+					local pCount = #Players:GetPlayers()
+					local maxP = m.maxPlayers or 6
+					local shouldAutoReset = (m.autoResetOnLag == true)
+					Env.tSpawn(function()
+						local hook = G.Monitor.Webhook
+						if hook then
+							pcall(function()
+								hook.SendLagAlertBurst(pingMs, physFps, upStr, sustained, pCount, maxP, false)
+							end)
+						end
+						if shouldAutoReset and G.State.alive and not Lag.IsResetting then
+							Env.tWait(2)
+							if G.State.alive and not Lag.IsResetting then
+								Lag.ResetServer(nil, string.format("sustained lag (%dms)", pingMs))
+							end
+						end
+						alertInFlight = false
+					end)
+				end
+			else
+				lagStartAt = nil
+				Lag.IsLagging = false
+				Lag.SustainedSec = 0
+			end
 		end
 
-		local pingHigh = pingMs >= (m.lagPingThreshold or 500)
-		local fpsLimit = m.lagFpsThreshold or 0
-		local fpsLow = (fpsLimit > 0 and physFps > 0 and physFps <= fpsLimit)
-		local laggingNow = pingHigh or fpsLow
-
-		if laggingNow then
+		-- Scheduled max-uptime reset (independent of lagDetectEnabled)
+		local maxHrs = tonumber(m.maxUptimeResetHours) or 0
+		if maxHrs > 0 and upSec >= (maxHrs * 3600) and not Lag.IsResetting then
 			local now = os.clock()
-			if not lagStartAt then
-				lagStartAt = now
-			end
-			local sustained = math.floor(now - lagStartAt)
-			Lag.IsLagging = true
-			Lag.SustainedSec = sustained
-
-			local needSec = m.lagDuration or 20
-			local cooldown = m.lagCooldown or 600
-			local cooldownReady = (lastAlertAt == 0) or ((now - lastAlertAt) >= cooldown)
-
-			if sustained >= needSec and not alertInFlight and cooldownReady then
-				alertInFlight = true
-				lastAlertAt = now
-				log("Ban", string.format("Server lag detected (Ping: %dms, PhysFPS: %d, %ds) — sending 3x Discord alert", pingMs, physFps, sustained))
+			local upCooldown = math.max(1800, m.lagCooldown or 600)
+			if lastUptimeResetAt == 0 or (now - lastUptimeResetAt) >= upCooldown then
+				lastUptimeResetAt = now
+				log("Ban", string.format("Server uptime reached %dh (%s) — starting scheduled VIP server reset", maxHrs, upStr))
 				if G.Notify then
-					G.Notify("Server Lag Detected", string.format("Ping %dms · PhysFPS %d — alerting Discord 3x!", pingMs, physFps), "err")
+					G.Notify("Scheduled Server Reset", "Server uptime reached " .. tostring(maxHrs) .. "h — resetting VIP server.", "warn")
 				end
-				local pCount = #Players:GetPlayers()
-				local maxP = m.maxPlayers or 6
-				Env.tSpawn(function()
-					local hook = G.Monitor.Webhook
-					if hook then
-						pcall(function()
-							hook.SendLagAlertBurst(pingMs, physFps, upStr, sustained, pCount, maxP, false)
-						end)
-					end
-					alertInFlight = false
-				end)
+				Lag.ResetServer(nil, string.format("max uptime (%dh)", maxHrs))
 			end
-		else
-			lagStartAt = nil
-			Lag.IsLagging = false
-			Lag.SustainedSec = 0
 		end
 
 		return Lag.GetSnapshot()
@@ -4541,7 +4632,7 @@ _G.BlueHiveSync._mods["monitor/lag"] = function()
 		return okRes, okRes and "Sent 3 test lag pings!" or tostring(msg)
 	end
 
-	function Lag.ResetServer(forceAutoLeave)
+	function Lag.ResetServer(forceAutoLeave, reasonText)
 		if Lag.IsResetting then
 			return false, "Reset already in progress"
 		end
@@ -4581,13 +4672,17 @@ _G.BlueHiveSync._mods["monitor/lag"] = function()
 
 			if hook and G.IsMonitorWebhookConfigured() then
 				pcall(function()
-					hook.SendServerResetNotification(#targets, autoLeave)
+					hook.SendServerResetNotification(#targets, autoLeave, reasonText)
 				end)
 			end
 
 			if m.announceResetInChat and #targets > 0 and chat then
+				local notice = "Server is lagging! Kicking everyone to reset VIP server — please rejoin in 15s!"
+				if type(reasonText) == "string" and reasonText ~= "" then
+					notice = "Server reset (" .. reasonText .. ")! Kicking everyone to refresh VIP server — please rejoin in 15s!"
+				end
 				pcall(function()
-					chat.SendMessage("Server is lagging! Kicking everyone to reset VIP server — please rejoin in 15s!")
+					chat.SendMessage(notice)
 				end)
 			end
 
@@ -5698,6 +5793,7 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 
 		local fLag = UI.monTab.Folder("Server Health & Reset (—)", true, true)
 		local lagLbl = fLag:Label("Ping: — · PhysFPS: — · Up: —", C.Mut)
+		local autoLbl = fLag:Label("Auto-Reset: Lag OFF · Uptime OFF", C.Mut)
 
 		local function defaultResetLabel()
 			if mcfg.autoLeaveOnReset then
@@ -5955,6 +6051,9 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 					end
 					local extra = snap.isResetting and " · RESETTING" or (snap.isLagging and (" · LAG " .. tostring(snap.sustainedSec) .. "s") or "")
 					lagLbl.Set(string.format("Ping: %dms · PhysFPS: %d · Up: %s%s", snap.pingMs, snap.physFps, snap.uptimeStr, extra), lagCol)
+					local lagFlag = snap.autoResetOnLag and "ON" or "OFF"
+					local upFlag = (snap.maxUptimeResetHours and snap.maxUptimeResetHours > 0) and (tostring(snap.maxUptimeResetHours) .. "h") or "OFF"
+					autoLbl.Set(string.format("Auto-Reset: Lag %s · Uptime %s", lagFlag, upFlag), (snap.autoResetOnLag or (snap.maxUptimeResetHours and snap.maxUptimeResetHours > 0)) and C.Sky or C.Mut)
 				end
 			end)
 			updating = false
@@ -6323,6 +6422,30 @@ _G.BlueHiveSync._mods["ui/config_tab"] = function()
 			mcfg.announceResetInChat = v
 			G.SaveConfig()
 		end, "Warns players in chat before kicking everyone to reset the server.")
+		fLagCfg:Switch("Auto-Reset on Sustained Lag", mcfg.autoResetOnLag, function(v)
+			mcfg.autoResetOnLag = v
+			G.SaveConfig()
+			if UI.UpdateMonitor then
+				UI.UpdateMonitor()
+			end
+		end, "Automatically runs Kick All & Reset 2s after the 3x lag alert burst.")
+		fLagCfg:NumberInput("Max Uptime Reset (h, 0=off)", mcfg.maxUptimeResetHours, 0, 48, false, function(n)
+			mcfg.maxUptimeResetHours = n
+			G.SaveConfig()
+			if UI.UpdateMonitor then
+				UI.UpdateMonitor()
+			end
+		end)
+		fLagCfg:TextBox("VIP Server ID (1-Tap Link)", mcfg.vipServerId, function(v)
+			if v ~= "" and not string.match(v, "^%d+$") then
+				if G.Notify then
+					G.Notify("VIP Server ID", "Enter numbers only from the Configure URL.", "err")
+				end
+				return
+			end
+			mcfg.vipServerId = v
+			G.SaveConfig()
+		end, false)
 
 		local fPlat = UI.cfgTab.Folder("Platform & Mobile", true, false)
 		fPlat:CycleButton("Platform Mode", {

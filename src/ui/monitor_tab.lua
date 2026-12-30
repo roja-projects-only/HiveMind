@@ -90,6 +90,7 @@ function MonitorTab.build(win)
 
 	local fLag = UI.monTab.Folder("Server Health & Reset (—)", true, true)
 	local lagLbl = fLag:Label("Ping: — · PhysFPS: — · Up: —", C.Mut)
+	local autoLbl = fLag:Label("Auto-Reset: Lag OFF · Uptime OFF", C.Mut)
 
 	local function defaultResetLabel()
 		if mcfg.autoLeaveOnReset then
@@ -347,6 +348,9 @@ function MonitorTab.build(win)
 				end
 				local extra = snap.isResetting and " · RESETTING" or (snap.isLagging and (" · LAG " .. tostring(snap.sustainedSec) .. "s") or "")
 				lagLbl.Set(string.format("Ping: %dms · PhysFPS: %d · Up: %s%s", snap.pingMs, snap.physFps, snap.uptimeStr, extra), lagCol)
+				local lagFlag = snap.autoResetOnLag and "ON" or "OFF"
+				local upFlag = (snap.maxUptimeResetHours and snap.maxUptimeResetHours > 0) and (tostring(snap.maxUptimeResetHours) .. "h") or "OFF"
+				autoLbl.Set(string.format("Auto-Reset: Lag %s · Uptime %s", lagFlag, upFlag), (snap.autoResetOnLag or (snap.maxUptimeResetHours and snap.maxUptimeResetHours > 0)) and C.Sky or C.Mut)
 			end
 		end)
 		updating = false

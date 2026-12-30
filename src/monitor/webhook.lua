@@ -407,12 +407,28 @@ function Webhook.SendBanVerifiedNotification(playerName, reason, attempts)
 	return Webhook.Send(embed)
 end
 
+local function configureLinkField()
+	local id = U.trim((G.Config and G.Config.monitor and G.Config.monitor.vipServerId) or "")
+	if id ~= "" and string.match(id, "^%d+$") then
+		return {
+			name = "🔧 Quick Configure",
+			value = "[Open Private Server Configure](https://www.roblox.com/private-server/configure/" .. id .. ")",
+			inline = false,
+		}
+	end
+	return nil
+end
+
 function Webhook.SendTestNotification()
 	local embed = {
 		title = "🧪 Monitor Webhook Test",
 		color = Webhook.COLORS.GREEN,
 		description = "HiveMind VIP Server Monitor webhook delivery is working!",
 	}
+	local linkField = configureLinkField()
+	if linkField then
+		embed.fields = U.arr({ linkField })
+	end
 	return Webhook.Send(embed)
 end
 
@@ -424,20 +440,32 @@ function Webhook.SendLagAlertBurst(pingMs, physFps, uptimeStr, sustainedSec, pla
 	local uid = U.trim(G.Config.monitor.discordUserId)
 	local mention = (uid ~= "") and ("<@" .. uid .. "> ") or ""
 	local tag = isTest and "[TEST] " or ""
+	local autoOn = (G.Config.monitor.autoResetOnLag == true)
+
+	local desc = "Sustained server lag detected. Open **HiveMind → Monitor → Server Health & Reset** to kick everyone and reset the VIP server."
+	if isTest then
+		desc = "This is a test of the 3-ping server lag alert burst."
+	elseif autoOn then
+		desc = "Sustained server lag detected — **Auto-Reset is ON** and will kick everyone to refresh the VIP server."
+	end
+
+	local fields = {
+		{ name = "Ping", value = string.format("`%d ms`", pingMs or 0), inline = true },
+		{ name = "Physics FPS", value = string.format("`%d`", physFps or 0), inline = true },
+		{ name = "Server Uptime", value = "`" .. tostring(uptimeStr or "—") .. "`", inline = true },
+		{ name = E.players .. " Players", value = string.format("`%d / %d`", playerCount or 0, maxPlayers or 6), inline = true },
+		{ name = "Sustained", value = isTest and "`Manual test`" or string.format("`%ds`", sustainedSec or 0), inline = true },
+	}
+	local linkField = configureLinkField()
+	if linkField then
+		fields[#fields + 1] = linkField
+	end
 
 	local embed = {
 		title = E.alert .. (isTest and "  TEST — Server Lag Alert" or "  Server Lag Detected — Reset Recommended"),
 		color = isTest and Webhook.COLORS.ORANGE or Webhook.COLORS.RED,
-		description = isTest
-			and "This is a test of the 3-ping server lag alert burst."
-			or "Sustained server lag detected. Open **HiveMind → Monitor → Server Health & Reset** to kick everyone and reset the VIP server.",
-		fields = U.arr({
-			{ name = "Ping", value = string.format("`%d ms`", pingMs or 0), inline = true },
-			{ name = "Physics FPS", value = string.format("`%d`", physFps or 0), inline = true },
-			{ name = "Server Uptime", value = "`" .. tostring(uptimeStr or "—") .. "`", inline = true },
-			{ name = E.players .. " Players", value = string.format("`%d / %d`", playerCount or 0, maxPlayers or 6), inline = true },
-			{ name = "Sustained", value = isTest and "`Manual test`" or string.format("`%ds`", sustainedSec or 0), inline = true },
-		}),
+		description = desc,
+		fields = U.arr(fields),
 	}
 
 	local ok1, msg1 = Webhook.Send(embed, mention .. "🚨 " .. tag .. string.format("Server lag detected! Ping: %dms (1/3)", pingMs or 0))
@@ -448,7 +476,7 @@ function Webhook.SendLagAlertBurst(pingMs, physFps, uptimeStr, sustainedSec, pla
 	return ok1, msg1
 end
 
-function Webhook.SendServerResetNotification(targetCount, autoLeave)
+function Webhook.SendServerResetNotification(targetCount, autoLeave, reasonText)
 	local embed = {
 		title = E.alert .. "  VIP Server Reset Started",
 		color = Webhook.COLORS.ORANGE,
@@ -458,6 +486,21 @@ function Webhook.SendServerResetNotification(targetCount, autoLeave)
 			autoLeave and " Host will leave afterward." or " Host will stay in server."
 		),
 	}
+	local fields = {}
+	if type(reasonText) == "string" and reasonText ~= "" then
+		fields[#fields + 1] = {
+			name = "Reason",
+			value = "`" .. reasonText .. "`",
+			inline = true,
+		}
+	end
+	local linkField = configureLinkField()
+	if linkField then
+		fields[#fields + 1] = linkField
+	end
+	if #fields > 0 then
+		embed.fields = U.arr(fields)
+	end
 	return Webhook.Send(embed)
 end
 
