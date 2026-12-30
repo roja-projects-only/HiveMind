@@ -33,6 +33,7 @@ local function defaultMonitor()
 		webhookUrl = "",
 		discordUserId = "",
 		iconBaseUrl = "",
+		useCustomEmojis = true,
 		customEmojis = {},
 		mobileRenotifyInterval = 300,
 		mobileMode = "auto",
@@ -204,6 +205,11 @@ function G.ApplyMonitorTable(tbl)
 		if cleanIconUrl == "" or string.match(cleanIconUrl, "^https://") then
 			m.iconBaseUrl = cleanIconUrl
 		end
+	end
+
+	v, has = pick(tbl, "useCustomEmojis", "USE_CUSTOM_EMOJIS")
+	if has and type(v) == "boolean" then
+		m.useCustomEmojis = v
 	end
 
 	v, has = pick(tbl, "customEmojis", "CUSTOM_EMOJIS")
@@ -381,6 +387,7 @@ function G.SaveConfig()
 			webhookUrl = U.trim(m.webhookUrl),
 			discordUserId = U.trim(m.discordUserId),
 			iconBaseUrl = U.trim(m.iconBaseUrl or ""),
+			useCustomEmojis = m.useCustomEmojis ~= false,
 			customEmojis = m.customEmojis or {},
 			mobileRenotifyInterval = m.mobileRenotifyInterval,
 			mobileMode = m.mobileMode,

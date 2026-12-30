@@ -527,6 +527,7 @@ _G.BlueHiveSync._mods["core/config"] = function()
 			webhookUrl = "",
 			discordUserId = "",
 			iconBaseUrl = "",
+			useCustomEmojis = true,
 			customEmojis = {},
 			mobileRenotifyInterval = 300,
 			mobileMode = "auto",
@@ -698,6 +699,11 @@ _G.BlueHiveSync._mods["core/config"] = function()
 			if cleanIconUrl == "" or string.match(cleanIconUrl, "^https://") then
 				m.iconBaseUrl = cleanIconUrl
 			end
+		end
+
+		v, has = pick(tbl, "useCustomEmojis", "USE_CUSTOM_EMOJIS")
+		if has and type(v) == "boolean" then
+			m.useCustomEmojis = v
 		end
 
 		v, has = pick(tbl, "customEmojis", "CUSTOM_EMOJIS")
@@ -875,6 +881,7 @@ _G.BlueHiveSync._mods["core/config"] = function()
 				webhookUrl = U.trim(m.webhookUrl),
 				discordUserId = U.trim(m.discordUserId),
 				iconBaseUrl = U.trim(m.iconBaseUrl or ""),
+				useCustomEmojis = m.useCustomEmojis ~= false,
 				customEmojis = m.customEmojis or {},
 				mobileRenotifyInterval = m.mobileRenotifyInterval,
 				mobileMode = m.mobileMode,
@@ -3055,14 +3062,29 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 		return base .. "/" .. slug .. ".png?v=" .. tostring(ver)
 	end
 
-	-- Optional opt-in custom Discord server emoji helper (returns "" by default — zero emojis).
+	-- Uploaded custom Discord server emojis (zero standard Unicode emojis).
+	local DEFAULT_CUSTOM_EMOJIS = {
+		players = "<:hm_players:1587730502897377433>",
+		hive = "<:hm_hive:1587730486166560778>",
+		req = "<:hm_req:1587730505590112257>",
+		ping = "<:hm_ping:1587730500553015426>",
+		fps = "<:hm_fps:1587730483201056828>",
+		uptime = "<:hm_uptime:1587730514826236086>",
+		mobile = "<:hm_mobile:1587730495737700423>",
+		desktop = "<:hm_desktop:1587730524514942987>",
+		link = "<:hm_link:1587730491191206049>",
+		settings = "<:hm_settings:1587730509788745821>",
+		check = "<:hm_check:1587730521482338395>",
+	}
+
+	-- Resolve custom Discord server emoji (set monitor.useCustomEmojis = false to disable).
 	local function customEmoji(key)
 		local m = G.Config and G.Config.monitor
-		local map = m and m.customEmojis
-		if type(map) ~= "table" then
+		if m and m.useCustomEmojis == false then
 			return ""
 		end
-		local raw = map[key]
+		local map = m and m.customEmojis
+		local raw = (type(map) == "table" and map[key]) or DEFAULT_CUSTOM_EMOJIS[key]
 		if type(raw) ~= "string" then
 			return ""
 		end
@@ -3419,7 +3441,7 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 			author = makeAuthor("HIVE VERIFIED", "mon-pass"),
 			title = tostring(playerName),
 			color = Webhook.COLORS.GREEN,
-			description = "Meets all configured VIP server hive requirements.",
+			description = customEmoji("check") .. "Meets all configured VIP server hive requirements.",
 			fields = U.arr({
 				{
 					name = fieldTitle("Compliance", "req"),
@@ -3522,7 +3544,7 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 			author = makeAuthor("REMOVAL CONFIRMED", "mon-pass"),
 			title = tostring(playerName) .. " — Left Server",
 			color = Webhook.COLORS.GREEN,
-			description = "Confirmed that the player is no longer in the server.",
+			description = customEmoji("check") .. "Confirmed that the player is no longer in the server.",
 			fields = U.arr({
 				{
 					name = "Reason",
@@ -3544,7 +3566,7 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 			author = makeAuthor("WEBHOOK TEST", "mon-test"),
 			title = "Connection Verified",
 			color = Webhook.COLORS.GREEN,
-			description = "HiveMind VIP Server Monitor webhook delivery and custom icon rendering are active.",
+			description = customEmoji("check") .. "HiveMind VIP Server Monitor webhook delivery and custom icon rendering are active.",
 		}
 		local linkField = configureLinkField()
 		if linkField then
