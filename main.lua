@@ -128,7 +128,7 @@ _G.BlueHiveSync._mods["core/state"] = function()
 	}
 
 	G.Const = {
-		VERSION = "2.2.1",
+		VERSION = "2.2.2",
 		DEFAULT_URL = "https://private-bss.vercel.app/api/ingest",
 		CFG_FILE = "bss_sync_config.json",
 		STATE_FILE = "bss_sync_state_" .. UID .. ".json",
@@ -2709,11 +2709,9 @@ end
 
 -- >>> module: monitor/chat.lua
 _G.BlueHiveSync._mods["monitor/chat"] = function()
-	-- monitor/chat.lua — 6-signal platform detector & serialized VirtualInputManager chat sender.
+	-- monitor/chat.lua — Unified TextChatService + ExperienceChat fallback sender (zero platform split).
 	local G = _G.BlueHiveSync
 	local CoreGui = G.Services.CoreGui
-	local UIS = G.Services.UIS
-	local GuiService = G.Services.GuiService
 	local Env = G.Env
 
 	local Chat = {}
@@ -2723,79 +2721,64 @@ _G.BlueHiveSync._mods["monitor/chat"] = function()
 	local QUEUE_DELAY = 1
 	local lastModCmdAt = 0
 
-	local function detectMobile()
-		-- Signal 1: Touch + no keyboard
-		local touch = UIS.TouchEnabled
-		local keyboard = UIS.KeyboardEnabled
-		if touch == true and keyboard == false then
-			return true
-		end
-		if touch == false then
-			return false
-		end
-
-		-- Signal 2: Console ten-foot interface
-		local isTenFoot = false
+	local function getTextChatChannel()
+		local ch = nil
 		pcall(function()
-			isTenFoot = GuiService.IsTenFootInterface
-		end)
-		if isTenFoot then
-			return false
-		end
-
-		-- Signal 3: Viewport width heuristic
-		local viewportX = nil
-		pcall(function()
-			local cam = workspace.CurrentCamera
-			if cam then
-				viewportX = cam.ViewportSize.X
+			local tcs = game:GetService("TextChatService")
+			if tcs and tcs.ChatVersion == Enum.ChatVersion.TextChatService then
+				local channels = tcs:FindFirstChild("TextChannels")
+				if channels then
+					ch = channels:FindFirstChild("RBXGeneral")
+					if not ch then
+						local kids = channels:GetChildren()
+						for i = 1, #kids do
+							local k = kids[i]
+							if k:IsA("TextChannel") then
+								ch = k
+								break
+							end
+						end
+					end
+				end
 			end
 		end)
-		if viewportX then
-			if viewportX < 800 then
-				return true
-			end
-			if viewportX > 1200 and keyboard ~= false then
-				return false
-			end
-		end
-
-		-- Signal 4: Mouse presence
-		if UIS.MouseEnabled == true and touch ~= true then
-			return false
-		end
-
-		-- Signal 5: Gyroscope (mobile devices)
-		local hasGyro = false
-		pcall(function()
-			hasGyro = UIS.GyroscopeEnabled
-		end)
-		if hasGyro == true then
-			return true
-		end
-
-		-- Signal 6: Gamepad-only console
-		if UIS.GamepadEnabled == true and touch ~= true then
-			return false
-		end
-
-		if touch == true then
-			return true
-		end
-		return false
+		return ch
 	end
 
-	local isMobileDetected = detectMobile()
-
-	Env.tDelay(1, function()
-		local recheck = detectMobile()
-		if recheck ~= isMobileDetected then
-			isMobileDetected = recheck
-			if G.Monitor and G.Monitor.Logger then
-				G.Monitor.Logger.Info("Platform re-detected: " .. (isMobileDetected and "Mobile" or "Desktop"))
-			end
+	local function sendViaTextChatService(message)
+		local channel = getTextChatChannel()
+		if not channel then
+			return false, "TextChatService unavailable"
 		end
-	end)
+
+		local done = false
+		local okSend = false
+		local errMsg = nil
+
+		Env.tSpawn(function()
+			local ok, err = pcall(function()
+				channel:SendAsync(message)
+			end)
+			okSend = ok
+			errMsg = err
+			done = true
+		end)
+
+		-- Registered TextChatCommands (like /kick or /ban) can sink SendAsync and leave it yielded;
+		-- treat a 2.0s yield without error as sent so the queue never deadlocks.
+		local waitStart = os.clock()
+		while not done and (os.clock() - waitStart) < 2.0 do
+			Env.tWait(0.05)
+		end
+
+		if not done then
+			return true, "TextChatService (cmd)"
+		end
+		if okSend then
+			return true, "TextChatService"
+		end
+		return false, tostring(errMsg or "SendAsync failed")
+	end
 
 	local function getChatInputBox()
 		local chatInput = nil
@@ -2816,11 +2799,6 @@ _G.BlueHiveSync._mods["monitor/chat"] = function()
 	end
 
 	local function sendViaVirtualInput(message)
-		local chatInput = getChatInputBox()
-		if not chatInput then
-			return false, "Chat input not found"
-		end
-
 		local okVim, VirtualInputManager = pcall(function()
 			return game:GetService("VirtualInputManager")
 		end)
@@ -2828,17 +2806,56 @@ _G.BlueHiveSync._mods["monitor/chat"] = function()
 			return false, "VirtualInputManager unavailable"
 		end
 
+		local chatInput = getChatInputBox()
+		if not chatInput or not chatInput.Visible then
+			pcall(function()
+				VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Slash, false, game)
+				Env.tWait(0.05)
+				VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Slash, false, game)
+			end)
+			Env.tWait(0.25)
+			chatInput = getChatInputBox()
+		end
+		if not chatInput then
+			return false, "Chat input not found"
+		end
+
+		local submitted = false
 		local success, err = pcall(function()
 			chatInput:CaptureFocus()
-			Env.tWait(0.2)
+			Env.tWait(0.15)
 			chatInput.Text = message
-			Env.tWait(0.2)
+			Env.tWait(0.15)
 			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
 			Env.tWait(0.05)
 			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+			Env.tWait(0.15)
+
+			-- Slash-command autocomplete guard: if "/" popup consumed the first Enter, confirm again.
+			if chatInput.Text ~= "" then
+				VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+				Env.tWait(0.05)
+				VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+				pcall(function()
+					chatInput:ReleaseFocus(true)
+				end)
+				Env.tWait(0.15)
+			end
+
+			if chatInput.Text == "" or chatInput.Text ~= message then
+				submitted = true
+			else
+				chatInput.Text = ""
+			end
 		end)
 
-		return success, err
+		if not success then
+			return false, tostring(err)
+		end
+		if submitted then
+			return true, "ExperienceChat"
+		end
+		return false, "Chat box did not submit"
 	end
 
 	local function processQueue()
@@ -2849,9 +2866,12 @@ _G.BlueHiveSync._mods["monitor/chat"] = function()
 
 		while #commandQueue > 0 do
 			local item = table.remove(commandQueue, 1)
-			local success, err = sendViaVirtualInput(item.message)
+			local success, methodOrErr = sendViaTextChatService(item.message)
+			if not success then
+				success, methodOrErr = sendViaVirtualInput(item.message)
+			end
 			if item.callback then
-				item.callback(success, err)
+				item.callback(success, methodOrErr)
 			end
 			if #commandQueue > 0 then
 				Env.tWait(QUEUE_DELAY)
@@ -2897,13 +2917,13 @@ _G.BlueHiveSync._mods["monitor/chat"] = function()
 	end
 
 	function Chat.SendMessage(message)
-		local result = { done = false, success = false, err = nil }
+		local result = { done = false, success = false, info = nil }
 
 		commandQueue[#commandQueue + 1] = {
 			message = tostring(message or ""),
-			callback = function(success, err)
+			callback = function(success, info)
 				result.success = success
-				result.err = err
+				result.info = info
 				result.done = true
 			end,
 		}
@@ -2913,13 +2933,13 @@ _G.BlueHiveSync._mods["monitor/chat"] = function()
 		end
 
 		while not result.done do
-			Env.tWait(0.1)
+			Env.tWait(0.05)
 		end
 
 		if result.success then
-			return true, "VirtualInputManager"
+			return true, tostring(result.info or "TextChatService")
 		end
-		return false, "Send failed: " .. tostring(result.err)
+		return false, "Send failed: " .. tostring(result.info)
 	end
 
 	function Chat.SendKickCommand(username)
@@ -2949,24 +2969,22 @@ _G.BlueHiveSync._mods["monitor/chat"] = function()
 	end
 
 	function Chat.IsAvailable()
-		if getChatInputBox() then
-			return true, "CoreGui.ExperienceChat"
+		if getTextChatChannel() then
+			return true, "TextChatService"
 		end
-		return false, "Chat input not found"
+		if getChatInputBox() then
+			return true, "ExperienceChat"
+		end
+		return false, "Chat unavailable"
 	end
 
+	-- Thin compatibility stubs (platform split removed in v2.2.2)
 	function Chat.IsMobile()
-		local mode = G.Config and G.Config.monitor and G.Config.monitor.mobileMode or "auto"
-		if mode == "mobile" then
-			return true
-		elseif mode == "desktop" then
-			return false
-		end
-		return isMobileDetected
+		return false
 	end
 
 	function Chat.GetPlatform()
-		return Chat.IsMobile() and "Mobile" or "Desktop"
+		return "Unified"
 	end
 
 	G.Monitor.Chat = Chat
@@ -3612,7 +3630,7 @@ _G.BlueHiveSync._mods["monitor/engine"] = function()
 
 	function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeout, manualOverride, forceBan)
 		maxRetries = maxRetries or 3
-		timeout = timeout or 10
+		timeout = timeout or 8
 
 		if not State.IsPlayerInServer(playerName) then
 			log("Ban", playerName .. " is not in server (already left or doesn't exist)")
@@ -3622,8 +3640,6 @@ _G.BlueHiveSync._mods["monitor/engine"] = function()
 		local m = mcfg()
 		local chat = Chat()
 		local hook = Webhook()
-		local isMobile = chat.IsMobile()
-		local initialTimeout = isMobile and 3 or timeout
 		local useBan = (forceBan == true) or (not m.useKick)
 		local isEsc = (forceBan == true)
 		local actionName = useBan and "ban" or "kick"
@@ -3666,14 +3682,10 @@ _G.BlueHiveSync._mods["monitor/engine"] = function()
 				log("Ban", string.format("%s command sent for %s (attempt %d/%d) via %s", cmdType, playerName, attempt, maxRetries, tostring(method)))
 			else
 				log("Error", "Failed to send " .. string.lower(cmdType) .. " command: " .. tostring(method))
-				if isMobile and attempt == 1 then
-					break
-				end
 			end
 
-			local waitTimeout = (attempt == 1 and isMobile) and initialTimeout or timeout
 			local waitStart = os.clock()
-			while (os.clock() - waitStart) < waitTimeout do
+			while (os.clock() - waitStart) < timeout do
 				local pend = State.PendingBans[playerName]
 				if pend and pend.verified then
 					State.BannedPlayers[playerName] = {
@@ -3714,52 +3726,13 @@ _G.BlueHiveSync._mods["monitor/engine"] = function()
 				Env.tWait(0.5)
 			end
 
-			if isMobile then
-				break
-			end
-
 			if attempt < maxRetries then
 				log("BanFailed", string.format("%s still in server after attempt %d, retrying...", playerName, attempt))
 			end
 		end
 
-		-- Mobile fallback: notify via dedicated Monitor webhook with @mention + tap-to-copy command
-		if isMobile then
-			local webhookOk = G.IsMonitorWebhookConfigured() and hook ~= nil
-			if webhookOk then
-				log("Mobile", "VIM removal did not work for " .. playerName .. ", sending webhook alert")
-			else
-				log("Mobile", "VIM removal did not work for " .. playerName .. " (webhook not configured)")
-			end
-
-			local pend = State.PendingBans[playerName]
-			State.BannedPlayers[playerName] = {
-				time = os.time(),
-				reason = reason,
-				mobileMode = true,
-				webhookNotified = webhookOk,
-				lastNotifyTime = webhookOk and os.time() or nil,
-				action = actionName,
-				escalated = isEsc,
-				reasonType = reasonType,
-				hiveData = hiveRef,
-				checkResult = checkRef,
-				historyRecorded = pend and pend.historyRecorded == true or false,
-			}
-			State.PendingBans[playerName] = nil
-
-			if webhookOk then
-				local hiveData = hiveRef or { totalBees = 0, giftedCount = 0, avgLevel = 0 }
-				local checkResult = checkRef or Scanner().CheckRequirements(hiveData)
-				Env.tSpawn(function()
-					hook.SendMobileBanNotification(playerName, hiveData, checkResult, useBan)
-				end)
-			end
-
-			return false, webhookOk and "Mobile fallback (webhook notified)" or "Mobile fallback (webhook not configured)"
-		end
-
-		-- Desktop: all retries exhausted
+		-- Unified fallback after all retries: alert Discord webhook with @mention + tap-to-copy command
+		local webhookOk = G.IsMonitorWebhookConfigured() and hook ~= nil
 		local pend = State.PendingBans[playerName]
 		log("BanFailed", string.format("Failed to remove %s after %d attempts — player still in server!", playerName, maxRetries))
 		State.BannedPlayers[playerName] = {
@@ -3768,6 +3741,9 @@ _G.BlueHiveSync._mods["monitor/engine"] = function()
 			verified = false,
 			attempts = maxRetries,
 			failed = true,
+			needsManualAction = true,
+			webhookNotified = webhookOk,
+			lastNotifyTime = webhookOk and os.time() or nil,
 			action = actionName,
 			escalated = isEsc,
 			reasonType = reasonType,
@@ -3777,10 +3753,13 @@ _G.BlueHiveSync._mods["monitor/engine"] = function()
 		}
 		State.PendingBans[playerName] = nil
 
-		if hook and G.IsMonitorWebhookConfigured() then
+		if webhookOk then
+			local hiveData = hiveRef or { totalBees = 0, giftedCount = 0, avgLevel = 0 }
+			local checkResult = checkRef or Scanner().CheckRequirements(hiveData)
 			Env.tSpawn(function()
-				hook.SendBanFailedNotification(playerName, reason, maxRetries)
+				hook.SendMobileBanNotification(playerName, hiveData, checkResult, useBan)
 			end)
+			return false, "Auto-removal failed (webhook alerted)"
 		end
 
 		return false, "Player still in server after " .. maxRetries .. " attempts"
@@ -3981,9 +3960,9 @@ _G.BlueHiveSync._mods["monitor/engine"] = function()
 			end
 		end
 
-		-- Mobile ban re-verification & periodic re-notify
+		-- Failed-removal re-verification & periodic webhook re-notify
 		for playerName, banData in pairs(State.BannedPlayers) do
-			if banData.mobileMode and not banData.verified then
+			if (banData.needsManualAction or banData.mobileMode) and not banData.verified then
 				if not State.IsPlayerInServer(playerName) then
 					banData.verified = true
 					log("BanVerified", playerName .. " has left the server")
@@ -5443,6 +5422,13 @@ _G.BlueHiveSync._mods["ui/window"] = function()
 						end)
 						return {
 							Get = function()
+								local focused = false
+								pcall(function()
+									focused = tb:IsFocused()
+								end)
+								if focused then
+									sv = U.trim(tb.Text)
+								end
 								return sv
 							end,
 							Set = function(nv)
@@ -5753,7 +5739,7 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 
 		-- ── Left Column: Live Players & Kicked/Banned ────────────────────────
 		local fPlayers = UI.monTab.Folder("Live Players (0/" .. tostring(mcfg.maxPlayers or 6) .. ")", false, true)
-		local statusLbl = fPlayers:Label("PAUSED · " .. Chat.GetPlatform() .. " · " .. (mcfg.useKick and "/kick" or "/ban"), C.Mut)
+		local statusLbl = fPlayers:Label("PAUSED · " .. (mcfg.useKick and "/kick" or "/ban"), C.Mut)
 		local playerBox = fPlayers:Container()
 
 		local fBanned = UI.monTab.Folder("Kicked / Banned", false, true)
@@ -6020,16 +6006,15 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 
 				local running = MonState.IsRunning
 				local modeTxt = mcfg.dryRun and "DRY RUN" or (mcfg.useKick and "/kick" or "/ban")
-				local platTxt = Chat.GetPlatform()
 				if running then
-					statusLbl.Set(string.format("ACTIVE · %s · %s", platTxt, modeTxt), mcfg.dryRun and C.Gold or C.Grn)
+					statusLbl.Set(string.format("ACTIVE · %s", modeTxt), mcfg.dryRun and C.Gold or C.Grn)
 					toggleBtn.SetText("Stop Monitor")
 					toggleBtn.SetColor(C.Red, Color3.new(1, 1, 1))
 					if win.SetPill then
 						win.SetPill(string.format("Sync · MON %d/%d", total, maxP), mcfg.dryRun and C.Gold or C.Grn)
 					end
 				else
-					statusLbl.Set(string.format("PAUSED · %s · %s", platTxt, modeTxt), C.Mut)
+					statusLbl.Set(string.format("PAUSED · %s", modeTxt), C.Mut)
 					toggleBtn.SetText("Start Monitor")
 					toggleBtn.SetColor(C.Grn, Color3.fromRGB(16, 20, 28))
 					if win.SetPill then
@@ -6388,6 +6373,10 @@ _G.BlueHiveSync._mods["ui/config_tab"] = function()
 			mcfg.banCooldown = n
 			G.SaveConfig()
 		end)
+		fRules:NumberInput("Alert Re-Notify (s)", mcfg.mobileRenotifyInterval, 60, 3600, false, function(n)
+			mcfg.mobileRenotifyInterval = n
+			G.SaveConfig()
+		end)
 
 		local fLagCfg = UI.cfgTab.Folder("Lag & Reset Settings", true, false)
 		fLagCfg:Switch("Lag Detector (3x Ping)", mcfg.lagDetectEnabled, function(v)
@@ -6446,26 +6435,6 @@ _G.BlueHiveSync._mods["ui/config_tab"] = function()
 			mcfg.vipServerId = v
 			G.SaveConfig()
 		end, false)
-
-		local fPlat = UI.cfgTab.Folder("Platform & Mobile", true, false)
-		fPlat:CycleButton("Platform Mode", {
-			{ display = "Auto", value = "auto" },
-			{ display = "Mobile", value = "mobile" },
-			{ display = "Desktop", value = "desktop" },
-		}, mcfg.mobileMode, function(v)
-			mcfg.mobileMode = v
-			G.SaveConfig()
-			if UI.UpdateMonitor then
-				UI.UpdateMonitor()
-			end
-			if UI.UpdateDevInfo then
-				pcall(UI.UpdateDevInfo)
-			end
-		end)
-		fPlat:NumberInput("Mobile Re-Notify (s)", mcfg.mobileRenotifyInterval, 60, 3600, false, function(n)
-			mcfg.mobileRenotifyInterval = n
-			G.SaveConfig()
-		end)
 	end
 
 	G.UI.ConfigTab = ConfigTab
@@ -6534,7 +6503,8 @@ _G.BlueHiveSync._mods["ui/logs_tab"] = function()
 		-- ── Right Column: Dev & Diagnostics ──────────────────────────────────
 		local fDev = UI.logsTab.Folder("Dev & Diagnostics", true, true)
 		local dVer = fDev:Label(string.format("v%s · %s (%s)", tostring(G.Const.VERSION), LP.Name, tostring(UID)), C.Txt)
-		local dEnv = fDev:Label(string.format("%s · %s", Chat.GetPlatform(), U.exec()), C.Mut)
+		local _, initChat = Chat.IsAvailable()
+		local dEnv = fDev:Label(string.format("%s · %s", U.exec(), tostring(initChat)), C.Mut)
 		local dBuf = fDev:Label("Buffer: 0m · Next: --:--:--", C.Sky)
 
 		fDev:Button("Save Local Hive .json", function()
@@ -6552,7 +6522,7 @@ _G.BlueHiveSync._mods["ui/logs_tab"] = function()
 		fDev:Button("Test Chat", function()
 			local ok, msg = Chat.SendTestMessage()
 			if G.Notify then
-				G.Notify("Monitor Chat", ok and "Sent test message." or tostring(msg), ok and "ok" or "err")
+				G.Notify("Monitor Chat", ok and ("Sent via " .. tostring(msg)) or tostring(msg), ok and "ok" or "err")
 			end
 		end, C.ObjL)
 
@@ -6589,7 +6559,8 @@ _G.BlueHiveSync._mods["ui/logs_tab"] = function()
 		UI.UpdateDevInfo = function()
 			pcall(function()
 				dVer.Set(string.format("v%s · %s (%s)", tostring(G.Const.VERSION), LP.Name, tostring(UID)))
-				dEnv.Set(string.format("%s · %s", Chat.GetPlatform(), U.exec()))
+				local _, chatMode = Chat.IsAvailable()
+				dEnv.Set(string.format("%s · %s", U.exec(), tostring(chatMode)))
 				local tm = 0
 				if G.Buffer and G.Buffer.windowStart then
 					tm = math.floor(math.max(0, os.time() - G.Buffer.windowStart) / 60)

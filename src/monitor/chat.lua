@@ -1,8 +1,6 @@
--- monitor/chat.lua — 6-signal platform detector & serialized VirtualInputManager chat sender.
+-- monitor/chat.lua — Unified TextChatService + ExperienceChat fallback sender (zero platform split).
 local G = _G.BlueHiveSync
 local CoreGui = G.Services.CoreGui
-local UIS = G.Services.UIS
-local GuiService = G.Services.GuiService
 local Env = G.Env
 
 local Chat = {}
@@ -12,79 +10,64 @@ local isProcessingQueue = false
 local QUEUE_DELAY = 1
 local lastModCmdAt = 0
 
-local function detectMobile()
-	-- Signal 1: Touch + no keyboard
-	local touch = UIS.TouchEnabled
-	local keyboard = UIS.KeyboardEnabled
-	if touch == true and keyboard == false then
-		return true
-	end
-	if touch == false then
-		return false
-	end
-
-	-- Signal 2: Console ten-foot interface
-	local isTenFoot = false
+local function getTextChatChannel()
+	local ch = nil
 	pcall(function()
-		isTenFoot = GuiService.IsTenFootInterface
-	end)
-	if isTenFoot then
-		return false
-	end
-
-	-- Signal 3: Viewport width heuristic
-	local viewportX = nil
-	pcall(function()
-		local cam = workspace.CurrentCamera
-		if cam then
-			viewportX = cam.ViewportSize.X
+		local tcs = game:GetService("TextChatService")
+		if tcs and tcs.ChatVersion == Enum.ChatVersion.TextChatService then
+			local channels = tcs:FindFirstChild("TextChannels")
+			if channels then
+				ch = channels:FindFirstChild("RBXGeneral")
+				if not ch then
+					local kids = channels:GetChildren()
+					for i = 1, #kids do
+						local k = kids[i]
+						if k:IsA("TextChannel") then
+							ch = k
+							break
+						end
+					end
+				end
+			end
 		end
 	end)
-	if viewportX then
-		if viewportX < 800 then
-			return true
-		end
-		if viewportX > 1200 and keyboard ~= false then
-			return false
-		end
-	end
-
-	-- Signal 4: Mouse presence
-	if UIS.MouseEnabled == true and touch ~= true then
-		return false
-	end
-
-	-- Signal 5: Gyroscope (mobile devices)
-	local hasGyro = false
-	pcall(function()
-		hasGyro = UIS.GyroscopeEnabled
-	end)
-	if hasGyro == true then
-		return true
-	end
-
-	-- Signal 6: Gamepad-only console
-	if UIS.GamepadEnabled == true and touch ~= true then
-		return false
-	end
-
-	if touch == true then
-		return true
-	end
-	return false
+	return ch
 end
 
-local isMobileDetected = detectMobile()
-
-Env.tDelay(1, function()
-	local recheck = detectMobile()
-	if recheck ~= isMobileDetected then
-		isMobileDetected = recheck
-		if G.Monitor and G.Monitor.Logger then
-			G.Monitor.Logger.Info("Platform re-detected: " .. (isMobileDetected and "Mobile" or "Desktop"))
-		end
+local function sendViaTextChatService(message)
+	local channel = getTextChatChannel()
+	if not channel then
+		return false, "TextChatService unavailable"
 	end
-end)
+
+	local done = false
+	local okSend = false
+	local errMsg = nil
+
+	Env.tSpawn(function()
+		local ok, err = pcall(function()
+			channel:SendAsync(message)
+		end)
+		okSend = ok
+		errMsg = err
+		done = true
+	end)
+
+	-- Registered TextChatCommands (like /kick or /ban) can sink SendAsync and leave it yielded;
+	-- treat a 2.0s yield without error as sent so the queue never deadlocks.
+	local waitStart = os.clock()
+	while not done and (os.clock() - waitStart) < 2.0 do
+		Env.tWait(0.05)
+	end
+
+	if not done then
+		return true, "TextChatService (cmd)"
+	end
+	if okSend then
+		return true, "TextChatService"
+	end
+	return false, tostring(errMsg or "SendAsync failed")
+end
 
 local function getChatInputBox()
 	local chatInput = nil
@@ -105,11 +88,6 @@ local function getChatInputBox()
 end
 
 local function sendViaVirtualInput(message)
-	local chatInput = getChatInputBox()
-	if not chatInput then
-		return false, "Chat input not found"
-	end
-
 	local okVim, VirtualInputManager = pcall(function()
 		return game:GetService("VirtualInputManager")
 	end)
@@ -117,17 +95,56 @@ local function sendViaVirtualInput(message)
 		return false, "VirtualInputManager unavailable"
 	end
 
+	local chatInput = getChatInputBox()
+	if not chatInput or not chatInput.Visible then
+		pcall(function()
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Slash, false, game)
+			Env.tWait(0.05)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Slash, false, game)
+		end)
+		Env.tWait(0.25)
+		chatInput = getChatInputBox()
+	end
+	if not chatInput then
+		return false, "Chat input not found"
+	end
+
+	local submitted = false
 	local success, err = pcall(function()
 		chatInput:CaptureFocus()
-		Env.tWait(0.2)
+		Env.tWait(0.15)
 		chatInput.Text = message
-		Env.tWait(0.2)
+		Env.tWait(0.15)
 		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
 		Env.tWait(0.05)
 		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+		Env.tWait(0.15)
+
+		-- Slash-command autocomplete guard: if "/" popup consumed the first Enter, confirm again.
+		if chatInput.Text ~= "" then
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+			Env.tWait(0.05)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+			pcall(function()
+				chatInput:ReleaseFocus(true)
+			end)
+			Env.tWait(0.15)
+		end
+
+		if chatInput.Text == "" or chatInput.Text ~= message then
+			submitted = true
+		else
+			chatInput.Text = ""
+		end
 	end)
 
-	return success, err
+	if not success then
+		return false, tostring(err)
+	end
+	if submitted then
+		return true, "ExperienceChat"
+	end
+	return false, "Chat box did not submit"
 end
 
 local function processQueue()
@@ -138,9 +155,12 @@ local function processQueue()
 
 	while #commandQueue > 0 do
 		local item = table.remove(commandQueue, 1)
-		local success, err = sendViaVirtualInput(item.message)
+		local success, methodOrErr = sendViaTextChatService(item.message)
+		if not success then
+			success, methodOrErr = sendViaVirtualInput(item.message)
+		end
 		if item.callback then
-			item.callback(success, err)
+			item.callback(success, methodOrErr)
 		end
 		if #commandQueue > 0 then
 			Env.tWait(QUEUE_DELAY)
@@ -186,13 +206,13 @@ local function waitModCooldown()
 end
 
 function Chat.SendMessage(message)
-	local result = { done = false, success = false, err = nil }
+	local result = { done = false, success = false, info = nil }
 
 	commandQueue[#commandQueue + 1] = {
 		message = tostring(message or ""),
-		callback = function(success, err)
+		callback = function(success, info)
 			result.success = success
-			result.err = err
+			result.info = info
 			result.done = true
 		end,
 	}
@@ -202,13 +222,13 @@ function Chat.SendMessage(message)
 	end
 
 	while not result.done do
-		Env.tWait(0.1)
+		Env.tWait(0.05)
 	end
 
 	if result.success then
-		return true, "VirtualInputManager"
+		return true, tostring(result.info or "TextChatService")
 	end
-	return false, "Send failed: " .. tostring(result.err)
+	return false, "Send failed: " .. tostring(result.info)
 end
 
 function Chat.SendKickCommand(username)
@@ -238,24 +258,22 @@ function Chat.SendTestMessage()
 end
 
 function Chat.IsAvailable()
-	if getChatInputBox() then
-		return true, "CoreGui.ExperienceChat"
+	if getTextChatChannel() then
+		return true, "TextChatService"
 	end
-	return false, "Chat input not found"
+	if getChatInputBox() then
+		return true, "ExperienceChat"
+	end
+	return false, "Chat unavailable"
 end
 
+-- Thin compatibility stubs (platform split removed in v2.2.2)
 function Chat.IsMobile()
-	local mode = G.Config and G.Config.monitor and G.Config.monitor.mobileMode or "auto"
-	if mode == "mobile" then
-		return true
-	elseif mode == "desktop" then
-		return false
-	end
-	return isMobileDetected
+	return false
 end
 
 function Chat.GetPlatform()
-	return Chat.IsMobile() and "Mobile" or "Desktop"
+	return "Unified"
 end
 
 G.Monitor.Chat = Chat

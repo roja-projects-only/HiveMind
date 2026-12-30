@@ -457,6 +457,13 @@ function Win.create()
 					end)
 					return {
 						Get = function()
+							local focused = false
+							pcall(function()
+								focused = tb:IsFocused()
+							end)
+							if focused then
+								sv = U.trim(tb.Text)
+							end
 							return sv
 						end,
 						Set = function(nv)

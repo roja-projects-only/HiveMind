@@ -58,7 +58,8 @@ function LogsTab.build(win)
 	-- ── Right Column: Dev & Diagnostics ──────────────────────────────────
 	local fDev = UI.logsTab.Folder("Dev & Diagnostics", true, true)
 	local dVer = fDev:Label(string.format("v%s · %s (%s)", tostring(G.Const.VERSION), LP.Name, tostring(UID)), C.Txt)
-	local dEnv = fDev:Label(string.format("%s · %s", Chat.GetPlatform(), U.exec()), C.Mut)
+	local _, initChat = Chat.IsAvailable()
+	local dEnv = fDev:Label(string.format("%s · %s", U.exec(), tostring(initChat)), C.Mut)
 	local dBuf = fDev:Label("Buffer: 0m · Next: --:--:--", C.Sky)
 
 	fDev:Button("Save Local Hive .json", function()
@@ -76,7 +77,7 @@ function LogsTab.build(win)
 	fDev:Button("Test Chat", function()
 		local ok, msg = Chat.SendTestMessage()
 		if G.Notify then
-			G.Notify("Monitor Chat", ok and "Sent test message." or tostring(msg), ok and "ok" or "err")
+			G.Notify("Monitor Chat", ok and ("Sent via " .. tostring(msg)) or tostring(msg), ok and "ok" or "err")
 		end
 	end, C.ObjL)
 
@@ -113,7 +114,8 @@ function LogsTab.build(win)
 	UI.UpdateDevInfo = function()
 		pcall(function()
 			dVer.Set(string.format("v%s · %s (%s)", tostring(G.Const.VERSION), LP.Name, tostring(UID)))
-			dEnv.Set(string.format("%s · %s", Chat.GetPlatform(), U.exec()))
+			local _, chatMode = Chat.IsAvailable()
+			dEnv.Set(string.format("%s · %s", U.exec(), tostring(chatMode)))
 			local tm = 0
 			if G.Buffer and G.Buffer.windowStart then
 				tm = math.floor(math.max(0, os.time() - G.Buffer.windowStart) / 60)

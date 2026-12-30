@@ -109,7 +109,7 @@ end
 
 function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeout, manualOverride, forceBan)
 	maxRetries = maxRetries or 3
-	timeout = timeout or 10
+	timeout = timeout or 8
 
 	if not State.IsPlayerInServer(playerName) then
 		log("Ban", playerName .. " is not in server (already left or doesn't exist)")
@@ -119,8 +119,6 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 	local m = mcfg()
 	local chat = Chat()
 	local hook = Webhook()
-	local isMobile = chat.IsMobile()
-	local initialTimeout = isMobile and 3 or timeout
 	local useBan = (forceBan == true) or (not m.useKick)
 	local isEsc = (forceBan == true)
 	local actionName = useBan and "ban" or "kick"
@@ -163,14 +161,10 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 			log("Ban", string.format("%s command sent for %s (attempt %d/%d) via %s", cmdType, playerName, attempt, maxRetries, tostring(method)))
 		else
 			log("Error", "Failed to send " .. string.lower(cmdType) .. " command: " .. tostring(method))
-			if isMobile and attempt == 1 then
-				break
-			end
 		end
 
-		local waitTimeout = (attempt == 1 and isMobile) and initialTimeout or timeout
 		local waitStart = os.clock()
-		while (os.clock() - waitStart) < waitTimeout do
+		while (os.clock() - waitStart) < timeout do
 			local pend = State.PendingBans[playerName]
 			if pend and pend.verified then
 				State.BannedPlayers[playerName] = {
@@ -211,52 +205,13 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 			Env.tWait(0.5)
 		end
 
-		if isMobile then
-			break
-		end
-
 		if attempt < maxRetries then
 			log("BanFailed", string.format("%s still in server after attempt %d, retrying...", playerName, attempt))
 		end
 	end
 
-	-- Mobile fallback: notify via dedicated Monitor webhook with @mention + tap-to-copy command
-	if isMobile then
-		local webhookOk = G.IsMonitorWebhookConfigured() and hook ~= nil
-		if webhookOk then
-			log("Mobile", "VIM removal did not work for " .. playerName .. ", sending webhook alert")
-		else
-			log("Mobile", "VIM removal did not work for " .. playerName .. " (webhook not configured)")
-		end
-
-		local pend = State.PendingBans[playerName]
-		State.BannedPlayers[playerName] = {
-			time = os.time(),
-			reason = reason,
-			mobileMode = true,
-			webhookNotified = webhookOk,
-			lastNotifyTime = webhookOk and os.time() or nil,
-			action = actionName,
-			escalated = isEsc,
-			reasonType = reasonType,
-			hiveData = hiveRef,
-			checkResult = checkRef,
-			historyRecorded = pend and pend.historyRecorded == true or false,
-		}
-		State.PendingBans[playerName] = nil
-
-		if webhookOk then
-			local hiveData = hiveRef or { totalBees = 0, giftedCount = 0, avgLevel = 0 }
-			local checkResult = checkRef or Scanner().CheckRequirements(hiveData)
-			Env.tSpawn(function()
-				hook.SendMobileBanNotification(playerName, hiveData, checkResult, useBan)
-			end)
-		end
-
-		return false, webhookOk and "Mobile fallback (webhook notified)" or "Mobile fallback (webhook not configured)"
-	end
-
-	-- Desktop: all retries exhausted
+	-- Unified fallback after all retries: alert Discord webhook with @mention + tap-to-copy command
+	local webhookOk = G.IsMonitorWebhookConfigured() and hook ~= nil
 	local pend = State.PendingBans[playerName]
 	log("BanFailed", string.format("Failed to remove %s after %d attempts — player still in server!", playerName, maxRetries))
 	State.BannedPlayers[playerName] = {
@@ -265,6 +220,9 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 		verified = false,
 		attempts = maxRetries,
 		failed = true,
+		needsManualAction = true,
+		webhookNotified = webhookOk,
+		lastNotifyTime = webhookOk and os.time() or nil,
 		action = actionName,
 		escalated = isEsc,
 		reasonType = reasonType,
@@ -274,10 +232,13 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 	}
 	State.PendingBans[playerName] = nil
 
-	if hook and G.IsMonitorWebhookConfigured() then
+	if webhookOk then
+		local hiveData = hiveRef or { totalBees = 0, giftedCount = 0, avgLevel = 0 }
+		local checkResult = checkRef or Scanner().CheckRequirements(hiveData)
 		Env.tSpawn(function()
-			hook.SendBanFailedNotification(playerName, reason, maxRetries)
+			hook.SendMobileBanNotification(playerName, hiveData, checkResult, useBan)
 		end)
+		return false, "Auto-removal failed (webhook alerted)"
 	end
 
 	return false, "Player still in server after " .. maxRetries .. " attempts"
@@ -478,9 +439,9 @@ function Engine.RunCycle()
 		end
 	end
 
-	-- Mobile ban re-verification & periodic re-notify
+	-- Failed-removal re-verification & periodic webhook re-notify
 	for playerName, banData in pairs(State.BannedPlayers) do
-		if banData.mobileMode and not banData.verified then
+		if (banData.needsManualAction or banData.mobileMode) and not banData.verified then
 			if not State.IsPlayerInServer(playerName) then
 				banData.verified = true
 				log("BanVerified", playerName .. " has left the server")

@@ -222,6 +222,10 @@ function ConfigTab.build(win)
 		mcfg.banCooldown = n
 		G.SaveConfig()
 	end)
+	fRules:NumberInput("Alert Re-Notify (s)", mcfg.mobileRenotifyInterval, 60, 3600, false, function(n)
+		mcfg.mobileRenotifyInterval = n
+		G.SaveConfig()
+	end)
 
 	local fLagCfg = UI.cfgTab.Folder("Lag & Reset Settings", true, false)
 	fLagCfg:Switch("Lag Detector (3x Ping)", mcfg.lagDetectEnabled, function(v)
@@ -280,26 +284,6 @@ function ConfigTab.build(win)
 		mcfg.vipServerId = v
 		G.SaveConfig()
 	end, false)
-
-	local fPlat = UI.cfgTab.Folder("Platform & Mobile", true, false)
-	fPlat:CycleButton("Platform Mode", {
-		{ display = "Auto", value = "auto" },
-		{ display = "Mobile", value = "mobile" },
-		{ display = "Desktop", value = "desktop" },
-	}, mcfg.mobileMode, function(v)
-		mcfg.mobileMode = v
-		G.SaveConfig()
-		if UI.UpdateMonitor then
-			UI.UpdateMonitor()
-		end
-		if UI.UpdateDevInfo then
-			pcall(UI.UpdateDevInfo)
-		end
-	end)
-	fPlat:NumberInput("Mobile Re-Notify (s)", mcfg.mobileRenotifyInterval, 60, 3600, false, function(n)
-		mcfg.mobileRenotifyInterval = n
-		G.SaveConfig()
-	end)
 end
 
 G.UI.ConfigTab = ConfigTab

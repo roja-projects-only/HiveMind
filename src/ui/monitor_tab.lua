@@ -50,7 +50,7 @@ function MonitorTab.build(win)
 
 	-- ── Left Column: Live Players & Kicked/Banned ────────────────────────
 	local fPlayers = UI.monTab.Folder("Live Players (0/" .. tostring(mcfg.maxPlayers or 6) .. ")", false, true)
-	local statusLbl = fPlayers:Label("PAUSED · " .. Chat.GetPlatform() .. " · " .. (mcfg.useKick and "/kick" or "/ban"), C.Mut)
+	local statusLbl = fPlayers:Label("PAUSED · " .. (mcfg.useKick and "/kick" or "/ban"), C.Mut)
 	local playerBox = fPlayers:Container()
 
 	local fBanned = UI.monTab.Folder("Kicked / Banned", false, true)
@@ -317,16 +317,15 @@ function MonitorTab.build(win)
 
 			local running = MonState.IsRunning
 			local modeTxt = mcfg.dryRun and "DRY RUN" or (mcfg.useKick and "/kick" or "/ban")
-			local platTxt = Chat.GetPlatform()
 			if running then
-				statusLbl.Set(string.format("ACTIVE · %s · %s", platTxt, modeTxt), mcfg.dryRun and C.Gold or C.Grn)
+				statusLbl.Set(string.format("ACTIVE · %s", modeTxt), mcfg.dryRun and C.Gold or C.Grn)
 				toggleBtn.SetText("Stop Monitor")
 				toggleBtn.SetColor(C.Red, Color3.new(1, 1, 1))
 				if win.SetPill then
 					win.SetPill(string.format("Sync · MON %d/%d", total, maxP), mcfg.dryRun and C.Gold or C.Grn)
 				end
 			else
-				statusLbl.Set(string.format("PAUSED · %s · %s", platTxt, modeTxt), C.Mut)
+				statusLbl.Set(string.format("PAUSED · %s", modeTxt), C.Mut)
 				toggleBtn.SetText("Start Monitor")
 				toggleBtn.SetColor(C.Grn, Color3.fromRGB(16, 20, 28))
 				if win.SetPill then
