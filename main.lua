@@ -3280,7 +3280,8 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 				local p = U.dec(res.Body or res.body or "")
 				if code == 200 or code == 208 then
 					ok = true
-					local gid = p and p.graphLogId
+					-- graphNumber = per-account sequential number; graphLogId = global row id fallback
+					local gid = p and (p.graphNumber or p.graphLogId)
 					local dok = p and p.discordSent
 					local dcSuffix = dok and " -> DC" or ""
 					if isTeleOnly then
