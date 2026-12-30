@@ -111,11 +111,6 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 	maxRetries = maxRetries or 3
 	timeout = timeout or 8
 
-	if not State.IsPlayerInServer(playerName) then
-		log("Ban", playerName .. " is not in server (already left or doesn't exist)")
-		return true, "Not in server"
-	end
-
 	local m = mcfg()
 	local chat = Chat()
 	local hook = Webhook()
@@ -123,6 +118,25 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 	local isEsc = (forceBan == true)
 	local actionName = useBan and "ban" or "kick"
 	local cmdType = useBan and "Ban" or "Kick"
+
+	if not State.IsPlayerInServer(playerName) then
+		if manualOverride then
+			local okCmd, method
+			if useBan then
+				okCmd, method = chat.SendBanCommand(playerName)
+			else
+				okCmd, method = chat.SendKickCommand(playerName)
+			end
+			if okCmd then
+				log("Ban", string.format("Manual %s sent for %s via %s (not in server)", cmdType, playerName, tostring(method)))
+				return true, "Sent (not in server)"
+			end
+			log("Error", "Failed to send manual " .. string.lower(cmdType) .. " command: " .. tostring(method))
+			return false, "Send failed: " .. tostring(method)
+		end
+		log("Ban", playerName .. " is not in server (already left or doesn't exist)")
+		return true, "Not in server"
+	end
 
 	local prevBan = State.BannedPlayers[playerName]
 	local reasonType = (prevBan and prevBan.reasonType) or "requirements"
