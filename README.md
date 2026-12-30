@@ -16,7 +16,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/roja-projects-only/Hi
 ## Setup
 
 1. Run the loader above in Delta or any Roblox executor.
-2. **Sync / Webhook / Setup tabs:** Enter your **Ingest URL** (`https://<your-dashboard>/api/ingest`) and **X-BSS-Key**, plus an optional StatMonitor Discord webhook URL.
+2. **Setup tab:** Paste your personal `hm_*` API key from Blue Hive Sync settings (the Ingest URL is built in) and click **Connect & Sync Now**. Optionally set a StatMonitor Discord webhook URL in the **Webhook** tab.
 3. **Monitor tab (VIP Server Hosts):**
    - If you previously used standalone `BSS-Monitor`, existing settings in `BSS-Monitor/config.json` (rules, timing, whitelist, Monitor webhook URL, Discord User ID) are **auto-migrated** into `bss_sync_config.json` on first run.
    - Monitor loads **PAUSED** (previewing live server hives without sending alerts or commands). Click **Start Monitor** (or toggle **Auto-Start on Load**) to begin enforcement.

@@ -47,7 +47,7 @@ function N.doSync(reason)
 	local url = U.trim(cfg.url)
 	local key = G.GetKey()
 	if url == "" or key == "" then
-		N.setStatus("Set URL & X-BSS-Key in Setup", C.Gold, "warn")
+		N.setStatus("Paste your API Key in Setup", C.Gold, "warn")
 		if UI.setTab then
 			UI.setTab.Select()
 		end
@@ -245,10 +245,10 @@ function N.doTest()
 	local key = G.GetKey()
 	if url == "" or key == "" then
 		if UI.hStat then
-			UI.hStat.Set("Set URL & Key in Setup first.", C.Gold)
+			UI.hStat.Set("Paste your API Key in Setup first.", C.Gold)
 		end
 		if G.Notify then
-			G.Notify("Setup Required", "Enter URL & X-BSS-Key in Setup.", "warn")
+			G.Notify("Setup Required", "Paste your API Key in the Setup tab.", "warn")
 		end
 		if UI.setTab then
 			UI.setTab.Select()

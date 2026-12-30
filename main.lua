@@ -1836,7 +1836,7 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 		local url = U.trim(cfg.url)
 		local key = G.GetKey()
 		if url == "" or key == "" then
-			N.setStatus("Set URL & X-BSS-Key in Setup", C.Gold, "warn")
+			N.setStatus("Paste your API Key in Setup", C.Gold, "warn")
 			if UI.setTab then
 				UI.setTab.Select()
 			end
@@ -2034,10 +2034,10 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 		local key = G.GetKey()
 		if url == "" or key == "" then
 			if UI.hStat then
-				UI.hStat.Set("Set URL & Key in Setup first.", C.Gold)
+				UI.hStat.Set("Paste your API Key in Setup first.", C.Gold)
 			end
 			if G.Notify then
-				G.Notify("Setup Required", "Enter URL & X-BSS-Key in Setup.", "warn")
+				G.Notify("Setup Required", "Paste your API Key in the Setup tab.", "warn")
 			end
 			if UI.setTab then
 				UI.setTab.Select()
@@ -5465,7 +5465,7 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 
 		UI.syncTab = win.mkTab("Sync", ICO.Sync)
 		local fSt = UI.syncTab.Folder("Status", false)
-		local initMsg = needSet and "Set API Key in Setup (or _G.HiveMindKey)" or "Ready to sync"
+		local initMsg = needSet and "Paste your API Key in Setup" or "Ready to sync"
 		local initCol = needSet and C.Gold or C.Grn
 		UI.stat = fSt:Label(initMsg, initCol)
 		UI.clk = fSt:Label("Last: " .. ST.lastSent .. "  ·  Next: --:--:--", C.Mut)
@@ -5501,7 +5501,7 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 		UI.testBtn = fHk:Button("Send Test Graph", function()
 			Net.doTest()
 		end, C.Acc)
-		UI.hStat = fHk:Label("Optional: saves locally (or set in Dashboard Settings).", C.Mut)
+		UI.hStat = fHk:Label("Optional: saves locally per account on this device.", C.Mut)
 
 		local fLv = UI.hookTab.Folder("Live Telemetry", true)
 		UI.lF = fLv:Label("State: —", C.Txt)
@@ -5517,11 +5517,23 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 		UI.setTab = win.mkTab("Setup", ICO.Set)
 		local fCn = UI.setTab.Folder("Dashboard Connection", false)
 		UI.keyIn = fCn:TextBox("API Key (from Blue Hive)", G.GetKey(), function(v)
+			local prev = G.GetKey()
 			local clean = U.trim(v)
 			cfg.apiKey = clean
 			cfg.keys[UID] = clean
 			G.SaveConfig()
+			if clean ~= "" and clean ~= prev then
+				if UI.stat then
+					UI.stat.Set("API Key saved — click Send Now", C.Grn)
+				end
+				if G.Notify then
+					G.Notify("API Key Saved", "Click Connect & Sync Now to link this account.", "ok")
+				end
+			end
 		end, true)
+		fCn:Button("Connect & Sync Now", function()
+			Net.doSync("manual")
+		end, C.Gold)
 
 		local fAdv = UI.setTab.Folder("Advanced", true)
 		UI.urlIn = fAdv:TextBox("Ingest URL (built-in)", cfg.url, function(v)
