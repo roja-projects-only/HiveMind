@@ -418,7 +418,7 @@ function T.buildPayload(withTele)
 	local sig = T.computeStructuralSig(s)
 	local env = {
 		snapshot = {
-			exporterVersion = "2.4",
+			exporterVersion = "2.5",
 			timestamp = os.time(),
 			user = {
 				Name = LP.Name,
@@ -429,6 +429,12 @@ function T.buildPayload(withTele)
 		},
 		sendDiscord = G.Config.sendDiscord == true,
 	}
+	if G.Readers and G.Readers.Beequips and type(G.Readers.Beequips.resolveAll) == "function" then
+		local okBq, resolvedBq = pcall(G.Readers.Beequips.resolveAll, s)
+		if okBq and type(resolvedBq) == "table" then
+			env.snapshot.resolvedBeequips = resolvedBq
+		end
+	end
 	local h = G.GetWebhook()
 	if h ~= "" then
 		env.discordWebhook = h

@@ -10,6 +10,7 @@ G.Require("core/config")
 G.Require("readers/stats")
 G.Require("readers/world")
 G.Require("readers/buffs")
+G.Require("readers/beequips")
 G.Require("readers/telemetry")
 
 -- Network

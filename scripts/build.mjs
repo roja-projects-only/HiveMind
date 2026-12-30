@@ -14,6 +14,7 @@ export const MODULE_ORDER = [
   "readers/stats",
   "readers/world",
   "readers/buffs",
+  "readers/beequips",
   "readers/telemetry",
   "network/sync",
   "monitor/logger",
