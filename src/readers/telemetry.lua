@@ -56,6 +56,8 @@ if G.State.resumedSession and restored and type(restored.windowStart) == "number
 	saveBufNow()
 else
 	G.Buffer = T.newBuf()
+	G.State.anchorAt = G.Buffer.windowStart
+	G.State.nextAt = G.Buffer.windowStart + Const.SYNC_SEC
 	saveBufNow()
 end
 
@@ -389,8 +391,8 @@ function T.buildTelemetryOnlyPayload()
 	if not (G.Config.recordGraphs and G.Buffer) then
 		return nil, "Telemetry recording disabled"
 	end
-	if (os.time() - G.Buffer.windowStart < 60) and #G.Buffer.backpack < 2 then
-		return nil, "Waiting for telemetry samples"
+	if (os.time() - G.Buffer.windowStart) < (Const.MIN_GRAPH_SEC or 600) then
+		return nil, "Waiting for hourly telemetry window"
 	end
 	local env = {
 		action = "telemetry",
@@ -432,7 +434,7 @@ function T.buildPayload(withTele)
 		env.discordWebhook = h
 	end
 	if withTele and G.Config.recordGraphs and G.Buffer then
-		if (os.time() - G.Buffer.windowStart >= 60) or #G.Buffer.backpack >= 2 then
+		if (os.time() - G.Buffer.windowStart) >= (Const.MIN_GRAPH_SEC or 600) then
 			env.hourlyTelemetry = T.buildTelemetry(false)
 		end
 	end

@@ -223,14 +223,22 @@ Env.tSpawn(function()
 
 	if cfg.autoEnabled and U.trim(cfg.url) ~= "" and G.GetKey() ~= "" then
 		local nowSec = os.time()
-		if ST.resumedSession and ST.lastSnapAt > 0 and ST.nextAt > nowSec then
-			Net.setStatus("Resumed · Next in " .. U.cd(ST.nextAt - nowSec), G.Theme.C.Grn)
-		else
-			local bootLabel = ST.resumedSession and "Overdue sync in 6s..." or "Initial auto-sync in 6s..."
-			Net.setStatus(bootLabel, G.Theme.C.Sky)
+		if ST.resumedSession and ST.nextAt > nowSec then
+			local resumeMsg = "Resumed · Next in " .. U.cd(ST.nextAt - nowSec)
+			Net.setStatus(resumeMsg, G.Theme.C.Grn)
+		elseif ST.resumedSession and ST.nextAt <= nowSec then
+			local bufAge = G.Buffer and (nowSec - G.Buffer.windowStart) or 0
+			local dueReason = (bufAge >= (Const.MIN_GRAPH_SEC or 600)) and "auto" or "boot"
+			Net.setStatus(dueReason == "auto" and "Overdue hourly graph in 6s..." or "Syncing hive snapshot in 6s...", G.Theme.C.Sky)
 			Env.tWait(5)
 			if ST.alive and cfg.autoEnabled then
-				Net.doSync("auto")
+				Net.doSync(dueReason)
+			end
+		else
+			Net.setStatus("Initial snapshot sync in 6s...", G.Theme.C.Sky)
+			Env.tWait(5)
+			if ST.alive and cfg.autoEnabled then
+				Net.doSync("boot")
 			end
 		end
 	end

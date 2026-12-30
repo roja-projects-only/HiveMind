@@ -135,6 +135,7 @@ _G.BlueHiveSync._mods["core/state"] = function()
 		LEGACY_MONITOR_CFG = "BSS-Monitor/config.json",
 		BUF_FILE = "bss_telemetry_buf_" .. UID .. ".json",
 		SYNC_SEC = 3600,
+		MIN_GRAPH_SEC = 600,
 		SNAP_SEC = 14400,
 		INACTIVITY_RESET_SEC = 1800,
 		MAX_BUFFER_AGE_SEC = 7200,
@@ -147,6 +148,7 @@ _G.BlueHiveSync._mods["core/state"] = function()
 		conns = {},
 		sending = false,
 		testing = false,
+		anchorAt = os.time(),
 		nextAt = os.time() + G.Const.SYNC_SEC,
 		lastSent = "Never",
 		lastSentAt = 0,
@@ -850,6 +852,7 @@ _G.BlueHiveSync._mods["core/config"] = function()
 			return false
 		end
 		return U.writeJson(G.Const.STATE_FILE, {
+			anchorAt = tonumber(ST.anchorAt) or os.time(),
 			nextAt = tonumber(ST.nextAt) or (os.time() + G.Const.SYNC_SEC),
 			lastActiveAt = os.time(),
 			lastSentAt = tonumber(ST.lastSentAt) or 0,
@@ -876,6 +879,7 @@ _G.BlueHiveSync._mods["core/config"] = function()
 				restoredNext = now + G.Const.SYNC_SEC
 			end
 			ST.nextAt = restoredNext
+			ST.anchorAt = tonumber(savedSt.anchorAt) or (restoredNext - G.Const.SYNC_SEC)
 			ST.lastSentAt = tonumber(savedSt.lastSentAt) or 0
 			if ST.lastSentAt > 0 then
 				ST.lastSent = os.date("%H:%M", ST.lastSentAt)
@@ -890,6 +894,7 @@ _G.BlueHiveSync._mods["core/config"] = function()
 			end
 		else
 			ST.resumedSession = false
+			ST.anchorAt = now
 			ST.nextAt = now + G.Const.SYNC_SEC
 			ST.lastSentAt = 0
 			ST.lastSnapAt = 0
@@ -1398,6 +1403,8 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 		saveBufNow()
 	else
 		G.Buffer = T.newBuf()
+		G.State.anchorAt = G.Buffer.windowStart
+		G.State.nextAt = G.Buffer.windowStart + Const.SYNC_SEC
 		saveBufNow()
 	end
 
@@ -1731,8 +1738,8 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 		if not (G.Config.recordGraphs and G.Buffer) then
 			return nil, "Telemetry recording disabled"
 		end
-		if (os.time() - G.Buffer.windowStart < 60) and #G.Buffer.backpack < 2 then
-			return nil, "Waiting for telemetry samples"
+		if (os.time() - G.Buffer.windowStart) < (Const.MIN_GRAPH_SEC or 600) then
+			return nil, "Waiting for hourly telemetry window"
 		end
 		local env = {
 			action = "telemetry",
@@ -1774,7 +1781,7 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 			env.discordWebhook = h
 		end
 		if withTele and G.Config.recordGraphs and G.Buffer then
-			if (os.time() - G.Buffer.windowStart >= 60) or #G.Buffer.backpack >= 2 then
+			if (os.time() - G.Buffer.windowStart) >= (Const.MIN_GRAPH_SEC or 600) then
 				env.hourlyTelemetry = T.buildTelemetry(false)
 			end
 		end
@@ -1801,10 +1808,8 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 
 	local function syncInputs()
 		local UI = G.UI
-		if UI.urlIn then
-			local nextUrl = U.trim(UI.urlIn.Get())
-			cfg.url = nextUrl ~= "" and nextUrl or G.Const.DEFAULT_URL
-		end
+		local curUrl = U.trim(cfg.url)
+		cfg.url = curUrl ~= "" and curUrl or G.Const.DEFAULT_URL
 		if UI.keyIn then
 			local nextKey = U.trim(UI.keyIn.Get())
 			cfg.apiKey = nextKey
@@ -1816,10 +1821,27 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 		G.SaveConfig()
 	end
 
+	local function setSetupStatus(msg, col)
+		if G.UI.setupStat then
+			G.UI.setupStat.Set(msg, col or G.Theme.C.Txt)
+		end
+	end
+
+	local function setSyncButtons(busy)
+		local UI = G.UI
+		if UI.sendBtn then
+			UI.sendBtn.SetText(busy and "Sending..." or "Send Now")
+		end
+		if UI.connectBtn then
+			UI.connectBtn.SetText(busy and "Syncing..." or "Connect & Sync Now")
+		end
+	end
+
 	function N.setStatus(msg, col, toastKind)
 		if G.UI.stat then
 			G.UI.stat.Set(msg, col or G.Theme.C.Txt)
 		end
+		setSetupStatus(msg, col)
 		if toastKind and G.Notify then
 			G.Notify("Blue Hive Sync", msg, toastKind)
 		end
@@ -1847,53 +1869,57 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 			return
 		end
 
+		local isHourlyAuto = (reason == "auto")
 		ST.sending = true
-		if UI.sendBtn then
-			UI.sendBtn.SetText("Sending...")
-		end
-		if reason == "auto" then
-			N.setStatus("Auto-syncing snapshot + graph...", C.Sky)
+		setSyncButtons(true)
+		if isHourlyAuto then
+			N.setStatus("Auto-syncing hourly graph...", C.Sky)
 		else
 			N.setStatus("Reading live hive...", C.Sky)
 		end
 
-		-- Change-aware sync: upload full ~160 KB snapshot on manual trigger, first boot, every
-		-- SNAP_SEC (4h), or when hive/gear/polar/beequips structure changes. Otherwise send a
-		-- lightweight hourly StatMonitor telemetry-only POST (~15-25 KB).
+		-- Strict separation:
+		--   * "manual" and "boot" ALWAYS upload a full snapshot ONLY (never a partial graph,
+		--     never resetting G.Buffer or pushing ST.nextAt).
+		--   * Scheduled hourly "auto" attaches StatMonitor telemetry (requires >= MIN_GRAPH_SEC),
+		--     and uploads a full snapshot only on first snap, every SNAP_SEC (4h), or structural change.
 		local nowSec = os.time()
-		local needFull = (reason ~= "auto") or (ST.lastSnapAt == 0) or ((nowSec - ST.lastSnapAt) >= (G.Const.SNAP_SEC or 14400))
+		local needFull = true
 		local sig = ""
-		if not needFull then
-			local cached = G.Readers.Stats.readCache()
-			if cached then
-				sig = T.computeStructuralSig(cached)
-				if sig ~= ST.lastSnapSig then
+		if isHourlyAuto then
+			needFull = (ST.lastSnapAt == 0) or ((nowSec - ST.lastSnapAt) >= (G.Const.SNAP_SEC or 14400))
+			if not needFull then
+				local cached = G.Readers.Stats.readCache()
+				if cached then
+					sig = T.computeStructuralSig(cached)
+					if sig ~= ST.lastSnapSig then
+						needFull = true
+					end
+				else
 					needFull = true
 				end
-			else
-				needFull = true
 			end
 		end
 
 		local body, err
 		local isTeleOnly = false
-		if needFull then
+		if not isHourlyAuto then
+			body, err, sig = T.buildPayload(false)
+		elseif needFull then
 			body, err, sig = T.buildPayload(true)
 		else
 			body, err = T.buildTelemetryOnlyPayload()
 			if body then
 				isTeleOnly = true
 			else
-				-- Fallback cleanly if telemetry buffer is too small (e.g. just reset)
+				-- Fallback cleanly if telemetry buffer has < MIN_GRAPH_SEC samples
 				body, err, sig = T.buildPayload(false)
 				needFull = true
 			end
 		end
 		if not body then
 			ST.sending = false
-			if UI.sendBtn then
-				UI.sendBtn.SetText("Send Now")
-			end
+			setSyncButtons(false)
 			N.setStatus("Read failed: " .. tostring(err), C.Red, "err")
 			return
 		end
@@ -1987,20 +2013,38 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 		end
 
 		if ok then
-			ST.lastSentAt = os.time()
-			ST.lastSent = os.date("%H:%M", ST.lastSentAt)
+			local doneAt = os.time()
+			ST.lastSentAt = doneAt
+			ST.lastSent = os.date("%H:%M", doneAt)
 			ST.failStreak = 0
 			if needFull and not isTeleOnly then
-				ST.lastSnapAt = os.time()
+				ST.lastSnapAt = doneAt
 				if sig ~= "" then
 					ST.lastSnapSig = sig
 				end
 			end
-			ST.nextAt = os.time() + G.Const.SYNC_SEC
-			if G.Buffer and (reason == "auto" or (os.time() - G.Buffer.windowStart >= 3300)) then
-				T.resetBuf(true)
+			local step = G.Const.SYNC_SEC
+			if isHourlyAuto then
+				local nextT = tonumber(ST.nextAt) or ((tonumber(ST.anchorAt) or doneAt) + step)
+				while nextT <= doneAt do
+					nextT = nextT + step
+				end
+				ST.nextAt = nextT
+				if G.Buffer and (isTeleOnly or (doneAt - G.Buffer.windowStart) >= (G.Const.MIN_GRAPH_SEC or 600)) then
+					T.resetBuf(true)
+				end
+			else
+				if not ST.nextAt or ST.nextAt <= doneAt then
+					local anchor = tonumber(ST.anchorAt) or doneAt
+					ST.anchorAt = anchor
+					local nextT = anchor + step
+					while nextT <= doneAt do
+						nextT = nextT + step
+					end
+					ST.nextAt = nextT
+				end
 			end
-		elseif reason == "auto" and msg ~= "Invalid/regenerated API key (401)" and ST.nextAt <= os.time() then
+		elseif isHourlyAuto and msg ~= "Invalid/regenerated API key (401)" and ST.nextAt <= os.time() then
 			ST.failStreak = (ST.failStreak or 0) + 1
 			local backoff = 900 * (2 ^ math.min(ST.failStreak - 1, 2))
 			if backoff > 3600 then
@@ -2012,9 +2056,7 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 		pcall(G.SaveRuntimeState)
 
 		ST.sending = false
-		if UI.sendBtn then
-			UI.sendBtn.SetText("Send Now")
-		end
+		setSyncButtons(false)
 		local showToast = (reason == "manual" or not ok)
 		N.setStatus(msg, col, showToast and kind or nil)
 		if G.UI.UpdateLabels then
@@ -5526,21 +5568,18 @@ _G.BlueHiveSync._mods["ui/tabs"] = function()
 				if UI.stat then
 					UI.stat.Set("API Key saved — click Send Now", C.Grn)
 				end
+				if UI.setupStat then
+					UI.setupStat.Set("API Key saved — click Connect & Sync Now", C.Grn)
+				end
 				if G.Notify then
 					G.Notify("API Key Saved", "Click Connect & Sync Now to link this account.", "ok")
 				end
 			end
 		end, true)
-		fCn:Button("Connect & Sync Now", function()
+		UI.connectBtn = fCn:Button("Connect & Sync Now", function()
 			Net.doSync("manual")
 		end, C.Gold)
-
-		local fAdv = UI.setTab.Folder("Advanced", true)
-		UI.urlIn = fAdv:TextBox("Ingest URL (built-in)", cfg.url, function(v)
-			local clean = U.trim(v)
-			cfg.url = clean ~= "" and clean or G.Const.DEFAULT_URL
-			G.SaveConfig()
-		end, false)
+		UI.setupStat = fCn:Label(needSet and "Paste your API Key above to connect." or "API Key saved — ready to sync.", needSet and C.Gold or C.Mut)
 
 		local fTl = UI.setTab.Folder("Tools", true)
 		fTl:Button("Save Local .json", function()
@@ -6486,14 +6525,22 @@ _G.BlueHiveSync._mods["init"] = function()
 
 		if cfg.autoEnabled and U.trim(cfg.url) ~= "" and G.GetKey() ~= "" then
 			local nowSec = os.time()
-			if ST.resumedSession and ST.lastSnapAt > 0 and ST.nextAt > nowSec then
-				Net.setStatus("Resumed · Next in " .. U.cd(ST.nextAt - nowSec), G.Theme.C.Grn)
-			else
-				local bootLabel = ST.resumedSession and "Overdue sync in 6s..." or "Initial auto-sync in 6s..."
-				Net.setStatus(bootLabel, G.Theme.C.Sky)
+			if ST.resumedSession and ST.nextAt > nowSec then
+				local resumeMsg = "Resumed · Next in " .. U.cd(ST.nextAt - nowSec)
+				Net.setStatus(resumeMsg, G.Theme.C.Grn)
+			elseif ST.resumedSession and ST.nextAt <= nowSec then
+				local bufAge = G.Buffer and (nowSec - G.Buffer.windowStart) or 0
+				local dueReason = (bufAge >= (Const.MIN_GRAPH_SEC or 600)) and "auto" or "boot"
+				Net.setStatus(dueReason == "auto" and "Overdue hourly graph in 6s..." or "Syncing hive snapshot in 6s...", G.Theme.C.Sky)
 				Env.tWait(5)
 				if ST.alive and cfg.autoEnabled then
-					Net.doSync("auto")
+					Net.doSync(dueReason)
+				end
+			else
+				Net.setStatus("Initial snapshot sync in 6s...", G.Theme.C.Sky)
+				Env.tWait(5)
+				if ST.alive and cfg.autoEnabled then
+					Net.doSync("boot")
 				end
 			end
 		end

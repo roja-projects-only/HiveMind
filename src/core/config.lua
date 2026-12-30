@@ -360,6 +360,7 @@ function G.SaveRuntimeState()
 		return false
 	end
 	return U.writeJson(G.Const.STATE_FILE, {
+		anchorAt = tonumber(ST.anchorAt) or os.time(),
 		nextAt = tonumber(ST.nextAt) or (os.time() + G.Const.SYNC_SEC),
 		lastActiveAt = os.time(),
 		lastSentAt = tonumber(ST.lastSentAt) or 0,
@@ -386,6 +387,7 @@ local function loadRuntimeState()
 			restoredNext = now + G.Const.SYNC_SEC
 		end
 		ST.nextAt = restoredNext
+		ST.anchorAt = tonumber(savedSt.anchorAt) or (restoredNext - G.Const.SYNC_SEC)
 		ST.lastSentAt = tonumber(savedSt.lastSentAt) or 0
 		if ST.lastSentAt > 0 then
 			ST.lastSent = os.date("%H:%M", ST.lastSentAt)
@@ -400,6 +402,7 @@ local function loadRuntimeState()
 		end
 	else
 		ST.resumedSession = false
+		ST.anchorAt = now
 		ST.nextAt = now + G.Const.SYNC_SEC
 		ST.lastSentAt = 0
 		ST.lastSnapAt = 0

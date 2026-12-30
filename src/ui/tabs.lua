@@ -79,21 +79,18 @@ function Tabs.build(win, buildMonitorTabFn)
 			if UI.stat then
 				UI.stat.Set("API Key saved — click Send Now", C.Grn)
 			end
+			if UI.setupStat then
+				UI.setupStat.Set("API Key saved — click Connect & Sync Now", C.Grn)
+			end
 			if G.Notify then
 				G.Notify("API Key Saved", "Click Connect & Sync Now to link this account.", "ok")
 			end
 		end
 	end, true)
-	fCn:Button("Connect & Sync Now", function()
+	UI.connectBtn = fCn:Button("Connect & Sync Now", function()
 		Net.doSync("manual")
 	end, C.Gold)
-
-	local fAdv = UI.setTab.Folder("Advanced", true)
-	UI.urlIn = fAdv:TextBox("Ingest URL (built-in)", cfg.url, function(v)
-		local clean = U.trim(v)
-		cfg.url = clean ~= "" and clean or G.Const.DEFAULT_URL
-		G.SaveConfig()
-	end, false)
+	UI.setupStat = fCn:Label(needSet and "Paste your API Key above to connect." or "API Key saved — ready to sync.", needSet and C.Gold or C.Mut)
 
 	local fTl = UI.setTab.Folder("Tools", true)
 	fTl:Button("Save Local .json", function()

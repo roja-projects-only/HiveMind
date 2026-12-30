@@ -12,10 +12,8 @@ local N = {}
 
 local function syncInputs()
 	local UI = G.UI
-	if UI.urlIn then
-		local nextUrl = U.trim(UI.urlIn.Get())
-		cfg.url = nextUrl ~= "" and nextUrl or G.Const.DEFAULT_URL
-	end
+	local curUrl = U.trim(cfg.url)
+	cfg.url = curUrl ~= "" and curUrl or G.Const.DEFAULT_URL
 	if UI.keyIn then
 		local nextKey = U.trim(UI.keyIn.Get())
 		cfg.apiKey = nextKey
@@ -27,10 +25,27 @@ local function syncInputs()
 	G.SaveConfig()
 end
 
+local function setSetupStatus(msg, col)
+	if G.UI.setupStat then
+		G.UI.setupStat.Set(msg, col or G.Theme.C.Txt)
+	end
+end
+
+local function setSyncButtons(busy)
+	local UI = G.UI
+	if UI.sendBtn then
+		UI.sendBtn.SetText(busy and "Sending..." or "Send Now")
+	end
+	if UI.connectBtn then
+		UI.connectBtn.SetText(busy and "Syncing..." or "Connect & Sync Now")
+	end
+end
+
 function N.setStatus(msg, col, toastKind)
 	if G.UI.stat then
 		G.UI.stat.Set(msg, col or G.Theme.C.Txt)
 	end
+	setSetupStatus(msg, col)
 	if toastKind and G.Notify then
 		G.Notify("Blue Hive Sync", msg, toastKind)
 	end
@@ -58,53 +73,57 @@ function N.doSync(reason)
 		return
 	end
 
+	local isHourlyAuto = (reason == "auto")
 	ST.sending = true
-	if UI.sendBtn then
-		UI.sendBtn.SetText("Sending...")
-	end
-	if reason == "auto" then
-		N.setStatus("Auto-syncing snapshot + graph...", C.Sky)
+	setSyncButtons(true)
+	if isHourlyAuto then
+		N.setStatus("Auto-syncing hourly graph...", C.Sky)
 	else
 		N.setStatus("Reading live hive...", C.Sky)
 	end
 
-	-- Change-aware sync: upload full ~160 KB snapshot on manual trigger, first boot, every
-	-- SNAP_SEC (4h), or when hive/gear/polar/beequips structure changes. Otherwise send a
-	-- lightweight hourly StatMonitor telemetry-only POST (~15-25 KB).
+	-- Strict separation:
+	--   * "manual" and "boot" ALWAYS upload a full snapshot ONLY (never a partial graph,
+	--     never resetting G.Buffer or pushing ST.nextAt).
+	--   * Scheduled hourly "auto" attaches StatMonitor telemetry (requires >= MIN_GRAPH_SEC),
+	--     and uploads a full snapshot only on first snap, every SNAP_SEC (4h), or structural change.
 	local nowSec = os.time()
-	local needFull = (reason ~= "auto") or (ST.lastSnapAt == 0) or ((nowSec - ST.lastSnapAt) >= (G.Const.SNAP_SEC or 14400))
+	local needFull = true
 	local sig = ""
-	if not needFull then
-		local cached = G.Readers.Stats.readCache()
-		if cached then
-			sig = T.computeStructuralSig(cached)
-			if sig ~= ST.lastSnapSig then
+	if isHourlyAuto then
+		needFull = (ST.lastSnapAt == 0) or ((nowSec - ST.lastSnapAt) >= (G.Const.SNAP_SEC or 14400))
+		if not needFull then
+			local cached = G.Readers.Stats.readCache()
+			if cached then
+				sig = T.computeStructuralSig(cached)
+				if sig ~= ST.lastSnapSig then
+					needFull = true
+				end
+			else
 				needFull = true
 			end
-		else
-			needFull = true
 		end
 	end
 
 	local body, err
 	local isTeleOnly = false
-	if needFull then
+	if not isHourlyAuto then
+		body, err, sig = T.buildPayload(false)
+	elseif needFull then
 		body, err, sig = T.buildPayload(true)
 	else
 		body, err = T.buildTelemetryOnlyPayload()
 		if body then
 			isTeleOnly = true
 		else
-			-- Fallback cleanly if telemetry buffer is too small (e.g. just reset)
+			-- Fallback cleanly if telemetry buffer has < MIN_GRAPH_SEC samples
 			body, err, sig = T.buildPayload(false)
 			needFull = true
 		end
 	end
 	if not body then
 		ST.sending = false
-		if UI.sendBtn then
-			UI.sendBtn.SetText("Send Now")
-		end
+		setSyncButtons(false)
 		N.setStatus("Read failed: " .. tostring(err), C.Red, "err")
 		return
 	end
@@ -198,20 +217,38 @@ function N.doSync(reason)
 	end
 
 	if ok then
-		ST.lastSentAt = os.time()
-		ST.lastSent = os.date("%H:%M", ST.lastSentAt)
+		local doneAt = os.time()
+		ST.lastSentAt = doneAt
+		ST.lastSent = os.date("%H:%M", doneAt)
 		ST.failStreak = 0
 		if needFull and not isTeleOnly then
-			ST.lastSnapAt = os.time()
+			ST.lastSnapAt = doneAt
 			if sig ~= "" then
 				ST.lastSnapSig = sig
 			end
 		end
-		ST.nextAt = os.time() + G.Const.SYNC_SEC
-		if G.Buffer and (reason == "auto" or (os.time() - G.Buffer.windowStart >= 3300)) then
-			T.resetBuf(true)
+		local step = G.Const.SYNC_SEC
+		if isHourlyAuto then
+			local nextT = tonumber(ST.nextAt) or ((tonumber(ST.anchorAt) or doneAt) + step)
+			while nextT <= doneAt do
+				nextT = nextT + step
+			end
+			ST.nextAt = nextT
+			if G.Buffer and (isTeleOnly or (doneAt - G.Buffer.windowStart) >= (G.Const.MIN_GRAPH_SEC or 600)) then
+				T.resetBuf(true)
+			end
+		else
+			if not ST.nextAt or ST.nextAt <= doneAt then
+				local anchor = tonumber(ST.anchorAt) or doneAt
+				ST.anchorAt = anchor
+				local nextT = anchor + step
+				while nextT <= doneAt do
+					nextT = nextT + step
+				end
+				ST.nextAt = nextT
+			end
 		end
-	elseif reason == "auto" and msg ~= "Invalid/regenerated API key (401)" and ST.nextAt <= os.time() then
+	elseif isHourlyAuto and msg ~= "Invalid/regenerated API key (401)" and ST.nextAt <= os.time() then
 		ST.failStreak = (ST.failStreak or 0) + 1
 		local backoff = 900 * (2 ^ math.min(ST.failStreak - 1, 2))
 		if backoff > 3600 then
@@ -223,9 +260,7 @@ function N.doSync(reason)
 	pcall(G.SaveRuntimeState)
 
 	ST.sending = false
-	if UI.sendBtn then
-		UI.sendBtn.SetText("Send Now")
-	end
+	setSyncButtons(false)
 	local showToast = (reason == "manual" or not ok)
 	N.setStatus(msg, col, showToast and kind or nil)
 	if G.UI.UpdateLabels then
