@@ -130,6 +130,8 @@ _G.BlueHiveSync._mods["core/state"] = function()
 	G.Const = {
 		VERSION = "2.2.3",
 		DEFAULT_URL = "https://private-bss.vercel.app/api/ingest",
+		ICON_BASE_URL = "https://raw.githubusercontent.com/roja-projects-only/HiveMind/main/assets/icons",
+		ICON_VERSION = "1",
 		CFG_FILE = "bss_sync_config.json",
 		STATE_FILE = "bss_sync_state_" .. UID .. ".json",
 		LEGACY_MONITOR_CFG = "BSS-Monitor/config.json",
@@ -524,6 +526,8 @@ _G.BlueHiveSync._mods["core/config"] = function()
 			webhookEnabled = true,
 			webhookUrl = "",
 			discordUserId = "",
+			iconBaseUrl = "",
+			customEmojis = {},
 			mobileRenotifyInterval = 300,
 			mobileMode = "auto",
 			logLevel = "WARN",
@@ -688,6 +692,28 @@ _G.BlueHiveSync._mods["core/config"] = function()
 			m.discordUserId = U.trim(v)
 		end
 
+		v, has = pick(tbl, "iconBaseUrl", "ICON_BASE_URL")
+		if has and type(v) == "string" then
+			local cleanIconUrl = U.trim(v)
+			if cleanIconUrl == "" or string.match(cleanIconUrl, "^https://") then
+				m.iconBaseUrl = cleanIconUrl
+			end
+		end
+
+		v, has = pick(tbl, "customEmojis", "CUSTOM_EMOJIS")
+		if has and type(v) == "table" then
+			local cleanMap = {}
+			for k, em in pairs(v) do
+				if type(k) == "string" and type(em) == "string" then
+					local trimmed = U.trim(em)
+					if string.match(trimmed, "^<a?:[%w_]+:%d+>$") then
+						cleanMap[U.trim(k)] = trimmed
+					end
+				end
+			end
+			m.customEmojis = cleanMap
+		end
+
 		v, has = pick(tbl, "mobileMode", "MOBILE_MODE")
 		if has then
 			if v == true or v == "mobile" then
@@ -848,6 +874,8 @@ _G.BlueHiveSync._mods["core/config"] = function()
 				webhookEnabled = m.webhookEnabled == true,
 				webhookUrl = U.trim(m.webhookUrl),
 				discordUserId = U.trim(m.discordUserId),
+				iconBaseUrl = U.trim(m.iconBaseUrl or ""),
+				customEmojis = m.customEmojis or {},
 				mobileRenotifyInterval = m.mobileRenotifyInterval,
 				mobileMode = m.mobileMode,
 				logLevel = m.logLevel,
@@ -2993,49 +3021,65 @@ end
 
 -- >>> module: monitor/webhook.lua
 _G.BlueHiveSync._mods["monitor/webhook"] = function()
-	-- monitor/webhook.lua — Dedicated Discord webhook HTTP sender & embeds for VIP Server Monitor.
+	-- monitor/webhook.lua — Dedicated Discord webhook HTTP sender & zero-emoji embeds for VIP Server Monitor.
 	local G = _G.BlueHiveSync
 	local Env = G.Env
 	local U = G.Util
+	local LP = G.Account.LP
 
 	local Webhook = {}
 
+	-- Semantic palette aligned with Blue Hive / HiveMind DESIGN.md (keeps legacy aliases).
 	Webhook.COLORS = {
 		RED = 0xED4245,
-		GREEN = 0x57F287,
-		YELLOW = 0xFEE75C,
-		ORANGE = 0xE67E22,
-		BLUE = 0x5865F2,
-		GOLD = 0xF1C40F,
-		DARK = 0x2F3136,
+		ROSE = 0xF06870,
+		GREEN = 0x3EC98F,
+		AMBER = 0xF0A83A,
+		ORANGE = 0xF0A83A,
+		GOLD = 0xF5B942,
+		YELLOW = 0xF5B942,
+		SKY = 0x56B2FF,
+		BLUE = 0x56B2FF,
+		SLATE = 0x4B5563,
+		DARK = 0x4B5563,
 	}
 
-	local E = {
-		alert = "🚨",
-		ban = "🔨",
-		banfail = "❌",
-		banok = "✅",
-		bee = "🐝",
-		config = "⚙️",
-		desktop = "🖥️",
-		dryrun = "🧪",
-		fail = "⛔",
-		gifted = "⭐",
-		hive = "🍯",
-		join = "📥",
-		leave = "📤",
-		level = "📊",
-		mobile = "📱",
-		pass = "✅",
-		players = "👥",
-		start = "▶️",
-		stop = "⏹️",
-		timeout = "⏱️",
-	}
+	local function iconUrl(slug)
+		local m = G.Config and G.Config.monitor
+		local customBase = m and type(m.iconBaseUrl) == "string" and U.trim(m.iconBaseUrl) or ""
+		local base = (customBase ~= "" and string.match(customBase, "^https://"))
+			and customBase
+			or ((G.Const and G.Const.ICON_BASE_URL) or "https://raw.githubusercontent.com/roja-projects-only/HiveMind/main/assets/icons")
+		base = string.gsub(base, "/+$", "")
+		local ver = (G.Const and G.Const.ICON_VERSION) or "1"
+		return base .. "/" .. slug .. ".png?v=" .. tostring(ver)
+	end
+
+	-- Optional opt-in custom Discord server emoji helper (returns "" by default — zero emojis).
+	local function customEmoji(key)
+		local m = G.Config and G.Config.monitor
+		local map = m and m.customEmojis
+		if type(map) ~= "table" then
+			return ""
+		end
+		local raw = map[key]
+		if type(raw) ~= "string" then
+			return ""
+		end
+		local trimmed = U.trim(raw)
+		if string.match(trimmed, "^<a?:[%w_]+:%d+>$") then
+			return trimmed .. " "
+		end
+		return ""
+	end
+
+	local function fieldTitle(label, emojiKey)
+		return customEmoji(emojiKey) .. label
+	end
 
 	local function formatPlaytime(seconds)
 		if not seconds then
-			return "—"
+			return "--"
 		end
 		local h = math.floor(seconds / 3600)
 		local m = math.floor((seconds % 3600) / 60)
@@ -3049,6 +3093,25 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 		end
 	end
 
+	local function makeAuthor(label, iconSlug)
+		return {
+			name = label,
+			icon_url = iconUrl(iconSlug),
+		}
+	end
+
+	local function configureLinkField()
+		local id = U.trim((G.Config and G.Config.monitor and G.Config.monitor.vipServerId) or "")
+		if id ~= "" and string.match(id, "^%d+$") then
+			return {
+				name = fieldTitle("Private Server", "link"),
+				value = "[Open Private Server Configure](https://www.roblox.com/private-server/configure/" .. id .. ")",
+				inline = false,
+			}
+		end
+		return nil
+	end
+
 	function Webhook.Send(embeds, content)
 		if not G.IsMonitorWebhookConfigured() then
 			return false, "Monitor webhook disabled or URL not set"
@@ -3058,18 +3121,29 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 		end
 
 		local url = U.trim(G.Config.monitor.webhookUrl)
-		local data = {}
+		local brandIcon = iconUrl("brand-hivemind")
+		local data = {
+			username = "HiveMind Monitor",
+			avatar_url = brandIcon,
+		}
+
 		if embeds ~= nil then
 			local list = embeds
-			if type(embeds) == "table" and (embeds.title or embeds.description) then
+			if type(embeds) == "table" and (embeds.title or embeds.description or embeds.author) then
 				list = { embeds }
 			end
-			local version = (G.Const and G.Const.VERSION) or "2.0.0"
+			local version = (G.Const and G.Const.VERSION) or "2.2.3"
+			local hostName = (LP and LP.Name) or "Host"
 			for i = 1, #list do
 				local embed = list[i]
 				embed.timestamp = embed.timestamp or os.date("!%Y-%m-%dT%H:%M:%SZ")
 				if not embed.footer then
-					embed.footer = { text = "HiveMind Monitor v" .. version .. " 🐝" }
+					embed.footer = {
+						text = "HiveMind Monitor v" .. version .. " · Host: " .. hostName,
+						icon_url = brandIcon,
+					}
+				elseif embed.footer.icon_url == nil then
+					embed.footer.icon_url = brandIcon
 				end
 			end
 			data.embeds = U.arr(list)
@@ -3101,14 +3175,21 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 	end
 
 	function Webhook.SendPlayerJoinNotification(playerName, playerCount, maxPlayers)
+		local m = G.Config.monitor
 		local embed = {
-			title = E.join .. "  Player Joined",
-			color = Webhook.COLORS.BLUE,
-			description = string.format("**%s** joined the server.", playerName),
+			author = makeAuthor("PLAYER JOINED", "mon-join"),
+			title = tostring(playerName),
+			color = Webhook.COLORS.SKY,
+			description = "Entered the VIP server and entered hive scan grace period.",
 			fields = U.arr({
 				{
-					name = E.players .. " Players",
-					value = string.format("`%d / %d`", playerCount, maxPlayers),
+					name = fieldTitle("Server", "players"),
+					value = string.format("`%d / %d`", playerCount or 0, maxPlayers or 6),
+					inline = true,
+				},
+				{
+					name = fieldTitle("Grace Period", "uptime"),
+					value = string.format("`%ds`", m.gracePeriod or 20),
 					inline = true,
 				},
 			}),
@@ -3118,17 +3199,18 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 
 	function Webhook.SendPlayerLeaveNotification(playerName, playerCount, maxPlayers, playtimeSeconds)
 		local embed = {
-			title = E.leave .. "  Player Left",
-			color = Webhook.COLORS.DARK,
-			description = string.format("**%s** left the server.", playerName),
+			author = makeAuthor("PLAYER LEFT", "mon-leave"),
+			title = tostring(playerName),
+			color = Webhook.COLORS.SLATE,
+			description = "Disconnected from the VIP server.",
 			fields = U.arr({
 				{
-					name = E.players .. " Players",
-					value = string.format("`%d / %d`", playerCount, maxPlayers),
+					name = fieldTitle("Server", "players"),
+					value = string.format("`%d / %d`", playerCount or 0, maxPlayers or 6),
 					inline = true,
 				},
 				{
-					name = "⏱️ Playtime",
+					name = fieldTitle("Session", "uptime"),
 					value = "`" .. formatPlaytime(playtimeSeconds) .. "`",
 					inline = true,
 				},
@@ -3142,59 +3224,68 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 		local isBan = (useBan == true) or (not m.useKick)
 		local isEsc = (escalated == true)
 
-		local title
-		if m.dryRun then
-			title = E.dryrun .. (isBan and "  DRY RUN — Would Ban" or "  DRY RUN — Would Kick")
-		elseif isEsc then
-			title = E.ban .. "  Player Banned (Rejoined)"
-		elseif isBan then
-			title = E.ban .. "  Player Banned"
-		else
-			title = E.ban .. "  Player Kicked"
-		end
-
+		local authorLabel
+		local authorIcon
+		local color
 		local description
 		if m.dryRun then
+			authorLabel = isBan and "DRY RUN · WOULD BAN" or "DRY RUN · WOULD KICK"
+			authorIcon = "mon-dryrun"
+			color = Webhook.COLORS.GOLD
 			description = string.format(
-				">>> **%s** would be %s — DRY RUN active, no action taken.",
-				playerName,
-				isBan and "banned" or "kicked"
+				"Would **%s** this player for failing hive requirements. Dry Run is active — no command was sent.",
+				isBan and "ban" or "kick"
 			)
 		elseif isEsc then
-			description = string.format(">>> **%s** rejoined after being kicked and was banned.", playerName)
+			authorLabel = "REJOIN BAN · ESCALATED"
+			authorIcon = "mon-ban"
+			color = Webhook.COLORS.RED
+			description = "Rejoined after a previous kick and was escalated to `/ban`."
 		elseif isBan then
-			description = string.format(">>> **%s** was banned for not meeting requirements.", playerName)
+			authorLabel = "PLAYER BANNED"
+			authorIcon = "mon-ban"
+			color = Webhook.COLORS.RED
+			description = "Banned for not meeting VIP server hive requirements."
 		else
-			local suffix = m.banOnRejoin and " Next rejoin will `/ban`." or ""
-			description = string.format(">>> **%s** was kicked for not meeting requirements.%s", playerName, suffix)
+			authorLabel = "PLAYER KICKED"
+			authorIcon = "mon-kick"
+			color = Webhook.COLORS.AMBER
+			local suffix = m.banOnRejoin and " Rejoining will escalate to `/ban`." or ""
+			description = "Kicked for not meeting VIP server hive requirements." .. suffix
 		end
 
 		local fields = {}
 		if hiveData then
 			fields[#fields + 1] = {
-				name = E.hive .. " Hive Stats",
-				value = string.format(
-					"```\n🐝 Bees: %d   ⭐ Gifted: %d\n📈 Avg Level: %.1f\n```",
-					hiveData.totalBees or 0,
-					hiveData.giftedCount or 0,
-					hiveData.avgLevel or 0
-				),
-				inline = false,
+				name = fieldTitle("Bees", "hive"),
+				value = string.format("`%d`", hiveData.totalBees or 0),
+				inline = true,
+			}
+			fields[#fields + 1] = {
+				name = "Gifted",
+				value = string.format("`%d`", hiveData.giftedCount or 0),
+				inline = true,
+			}
+			fields[#fields + 1] = {
+				name = "Avg Level",
+				value = string.format("`%.1f`", hiveData.avgLevel or 0),
+				inline = true,
 			}
 		end
 		if checkResult then
 			local pct = (checkResult.percentAtLevel or 0) * 100
 			local reqPct = (m.requiredPercent or 0.80) * 100
 			fields[#fields + 1] = {
-				name = E.fail .. " Requirement",
-				value = string.format("`%.0f%%` at LVL %d+ — needed `%.0f%%`", pct, m.minimumLevel or 17, reqPct),
+				name = fieldTitle("Requirement Check", "req"),
+				value = string.format("`%.0f%%` at LVL %d+ — required `%.0f%%`", pct, m.minimumLevel or 17, reqPct),
 				inline = false,
 			}
 		end
 
 		local embed = {
-			title = title,
-			color = m.dryRun and Webhook.COLORS.YELLOW or Webhook.COLORS.RED,
+			author = makeAuthor(authorLabel, authorIcon),
+			title = tostring(playerName),
+			color = color,
 			description = description,
 		}
 		if #fields > 0 then
@@ -3206,21 +3297,21 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 	function Webhook.SendMobileBanNotification(playerName, hiveData, checkResult, forceBan)
 		local m = G.Config.monitor
 		local useBan = (forceBan == true) or (not m.useKick)
-		local command = (useBan and "/ban " or "/kick ") .. playerName
+		local command = (useBan and "/ban " or "/kick ") .. tostring(playerName)
 		local isEsc = (forceBan == true)
 
 		local desc = isEsc
-			and string.format(">>> **%s** rejoined after kick, and auto-ban failed. Use the command below to ban manually.", playerName)
-			or string.format(">>> Auto-removal failed for **%s**. Use the command below to remove manually.", playerName)
+			and string.format("**%s** rejoined after a kick and auto-ban failed. Run the command below manually.", tostring(playerName))
+			or string.format("Auto-removal failed for **%s**. Run the command below manually.", tostring(playerName))
 
 		local fields = {
 			{
-				name = E.mobile .. " Mobile — Tap to Copy",
+				name = fieldTitle("Mobile (Tap to Copy)", "mobile"),
 				value = "`" .. command .. "`",
 				inline = false,
 			},
 			{
-				name = E.desktop .. " Desktop",
+				name = fieldTitle("Desktop (Copy Block)", "desktop"),
 				value = "```\n" .. command .. "\n```",
 				inline = false,
 			},
@@ -3228,29 +3319,34 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 
 		if hiveData then
 			fields[#fields + 1] = {
-				name = E.hive .. " Hive Stats",
+				name = fieldTitle("Hive Overview", "hive"),
 				value = string.format(
-					"🐝 %d bees · ⭐ %d gifted · 📈 Avg LVL %.1f",
+					"`%d bees` · `%d gifted` · `Avg %.1f`",
 					hiveData.totalBees or 0,
 					hiveData.giftedCount or 0,
 					hiveData.avgLevel or 0
 				),
-				inline = false,
+				inline = true,
 			}
 		end
 		if checkResult then
 			local pct = (checkResult.percentAtLevel or 0) * 100
 			local reqPct = (m.requiredPercent or 0.80) * 100
 			fields[#fields + 1] = {
-				name = E.fail .. " Requirement",
-				value = string.format("`%.0f%%` at LVL %d+ — needed `%.0f%%`", pct, m.minimumLevel or 17, reqPct),
-				inline = false,
+				name = fieldTitle("Requirement", "req"),
+				value = string.format("`%.0f%%` at LVL %d+ (need `%.0f%%`)", pct, m.minimumLevel or 17, reqPct),
+				inline = true,
 			}
 		end
 
 		local embed = {
-			title = m.dryRun and (E.dryrun .. "  DRY RUN — Would Need Manual Action") or (E.alert .. (isEsc and "  Action Required — Ban Player (Rejoined)" or "  Action Required — Remove Player")),
-			color = m.dryRun and Webhook.COLORS.YELLOW or Webhook.COLORS.RED,
+			author = m.dryRun
+				and makeAuthor("DRY RUN · MANUAL ACTION", "mon-dryrun")
+				or makeAuthor("ACTION REQUIRED · MANUAL REMOVAL", "mon-alert"),
+			title = isEsc
+				and ("Ban " .. tostring(playerName) .. " (Rejoined)")
+				or ("Remove " .. tostring(playerName)),
+			color = m.dryRun and Webhook.COLORS.GOLD or Webhook.COLORS.RED,
 			description = desc,
 			fields = U.arr(fields),
 		}
@@ -3267,24 +3363,40 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 	function Webhook.SendStartNotification()
 		local m = G.Config.monitor
 		local embed = {
-			title = E.start .. "  Monitor Started",
+			author = makeAuthor("MONITOR ACTIVE", "mon-start"),
+			title = "VIP Server Monitor Started",
 			color = Webhook.COLORS.GREEN,
-			description = "HiveMind Monitor is now watching this server.",
+			description = "HiveMind is now scanning players against your configured hive rules.",
 			fields = U.arr({
 				{
-					name = E.config .. " Settings",
+					name = fieldTitle("Requirement", "req"),
+					value = string.format("`LVL %d+` · `%.0f%% min`", m.minimumLevel or 17, (m.requiredPercent or 0.80) * 100),
+					inline = true,
+				},
+				{
+					name = fieldTitle("Enforcement", "settings"),
 					value = string.format(
-						"```\nMin Level    : LVL %d\nRequired     : %.0f%%\nInterval     : %ds\nGrace Period : %ds\nCommand      : %s\nBan Rejoin   : %s\nDry Run      : %s\nWhitelisted  : %d players\n```",
-						m.minimumLevel or 17,
-						(m.requiredPercent or 0.80) * 100,
+						"`%s` · Rejoin Ban: `%s`\nDry Run: `%s`",
+						m.useKick and "/kick" or "/ban",
+						m.banOnRejoin and "On" or "Off",
+						m.dryRun and "On" or "Off"
+					),
+					inline = true,
+				},
+				{
+					name = fieldTitle("Timing", "uptime"),
+					value = string.format(
+						"Scan `%ds` · Grace `%ds`\nTimeout `%ds`",
 						m.checkInterval or 30,
 						m.gracePeriod or 20,
-						m.useKick and "/kick" or "/ban",
-						m.banOnRejoin and "Yes" or "No",
-						m.dryRun and "Yes" or "No",
-						#(m.whitelist or {})
+						m.scanTimeout or 100
 					),
-					inline = false,
+					inline = true,
+				},
+				{
+					name = fieldTitle("Whitelist", "players"),
+					value = string.format("`%d player(s)`", #(m.whitelist or {})),
+					inline = true,
 				},
 			}),
 		}
@@ -3293,9 +3405,10 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 
 	function Webhook.SendStopNotification()
 		local embed = {
-			title = E.stop .. "  Monitor Stopped",
-			color = Webhook.COLORS.RED,
-			description = "Server monitoring has been stopped.",
+			author = makeAuthor("MONITOR PAUSED", "mon-stop"),
+			title = "VIP Server Monitor Stopped",
+			color = Webhook.COLORS.ROSE,
+			description = "Automatic hive scans and enforcement have been paused.",
 		}
 		return Webhook.Send(embed)
 	end
@@ -3303,42 +3416,65 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 	function Webhook.SendPlayerPassedNotification(playerName, hiveData, checkResult)
 		local m = G.Config.monitor
 		local embed = {
-			title = E.pass .. "  Player OK",
+			author = makeAuthor("HIVE VERIFIED", "mon-pass"),
+			title = tostring(playerName),
 			color = Webhook.COLORS.GREEN,
-			description = string.format(
-				"**%s** meets hive requirements.\n`%.0f%%` at LVL %d+ · `Avg LVL %.1f`",
-				playerName,
-				(checkResult and checkResult.percentAtLevel or 0) * 100,
-				m.minimumLevel or 17,
-				hiveData.avgLevel or 0
-			),
+			description = "Meets all configured VIP server hive requirements.",
+			fields = U.arr({
+				{
+					name = fieldTitle("Compliance", "req"),
+					value = string.format("`%.0f%%` at LVL %d+", (checkResult and checkResult.percentAtLevel or 0) * 100, m.minimumLevel or 17),
+					inline = true,
+				},
+				{
+					name = fieldTitle("Avg Level", "hive"),
+					value = string.format("`%.1f`", hiveData and hiveData.avgLevel or 0),
+					inline = true,
+				},
+			}),
 		}
 		return Webhook.Send(embed)
 	end
 
 	function Webhook.SendScanTimeoutNotification(playerName, elapsedSeconds)
 		local embed = {
-			title = E.timeout .. "  Scan Timeout — Player Kicked",
-			color = Webhook.COLORS.ORANGE,
-			description = string.format(
-				"**%s** was kicked for having no hive data after %d seconds.",
-				playerName,
-				elapsedSeconds or 0
-			),
+			author = makeAuthor("SCAN TIMEOUT", "mon-timeout"),
+			title = tostring(playerName) .. " — Kicked",
+			color = Webhook.COLORS.AMBER,
+			description = "Removed because no hive data could be detected within the timeout window.",
+			fields = U.arr({
+				{
+					name = "Reason",
+					value = "`No hive data detected`",
+					inline = true,
+				},
+				{
+					name = "Missing For",
+					value = string.format("`%ds`", elapsedSeconds or 0),
+					inline = true,
+				},
+			}),
 		}
 		return Webhook.Send(embed)
 	end
 
 	function Webhook.SendKickConfirmedNotification(playerName, elapsedSeconds, wasBan)
-		local title = wasBan and (E.ban .. "  Scan Timeout — Player Banned") or (E.timeout .. "  Scan Timeout — Player Kicked")
-		local desc = wasBan
-			and string.format("**%s** was banned after repeated scan timeouts and has left the server.", playerName)
-			or string.format("**%s** was kicked and has left the server.", playerName)
 		local embed = {
-			title = title,
-			color = wasBan and Webhook.COLORS.RED or Webhook.COLORS.ORANGE,
-			description = desc,
+			author = makeAuthor(
+				"TIMEOUT REMOVAL CONFIRMED",
+				wasBan and "mon-ban" or "mon-timeout"
+			),
+			title = tostring(playerName) .. " — Left Server",
+			color = wasBan and Webhook.COLORS.RED or Webhook.COLORS.AMBER,
+			description = wasBan
+				and "Banned after repeated scan timeouts and confirmed disconnected."
+				or "Kicked for scan timeout and confirmed disconnected.",
 			fields = U.arr({
+				{
+					name = "Action",
+					value = wasBan and "`/ban`" or "`/kick`",
+					inline = true,
+				},
 				{
 					name = "Reason",
 					value = "`No hive data detected`",
@@ -3357,11 +3493,11 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 	function Webhook.SendBanFailedNotification(playerName, reason, attempts)
 		local count = attempts or 1
 		local embed = {
-			title = E.banfail .. "  Ban Failed",
-			color = Webhook.COLORS.ORANGE,
+			author = makeAuthor("REMOVAL FAILED", "mon-alert"),
+			title = tostring(playerName) .. " — Still In Server",
+			color = Webhook.COLORS.AMBER,
 			description = string.format(
-				">>> Could not remove **%s** after **%d** attempt%s.\nPlayer is still in the server.",
-				playerName,
+				"Could not remove player after **%d** attempt%s. Manual check recommended.",
 				count,
 				count > 1 and "s" or ""
 			),
@@ -3383,9 +3519,10 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 
 	function Webhook.SendBanVerifiedNotification(playerName, reason, attempts)
 		local embed = {
-			title = E.banok .. "  Ban Confirmed",
+			author = makeAuthor("REMOVAL CONFIRMED", "mon-pass"),
+			title = tostring(playerName) .. " — Left Server",
 			color = Webhook.COLORS.GREEN,
-			description = string.format("**%s** has left the server.", playerName),
+			description = "Confirmed that the player is no longer in the server.",
 			fields = U.arr({
 				{
 					name = "Reason",
@@ -3402,23 +3539,12 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 		return Webhook.Send(embed)
 	end
 
-	local function configureLinkField()
-		local id = U.trim((G.Config and G.Config.monitor and G.Config.monitor.vipServerId) or "")
-		if id ~= "" and string.match(id, "^%d+$") then
-			return {
-				name = "🔧 Quick Configure",
-				value = "[Open Private Server Configure](https://www.roblox.com/private-server/configure/" .. id .. ")",
-				inline = false,
-			}
-		end
-		return nil
-	end
-
 	function Webhook.SendTestNotification()
 		local embed = {
-			title = "🧪 Monitor Webhook Test",
+			author = makeAuthor("WEBHOOK TEST", "mon-test"),
+			title = "Connection Verified",
 			color = Webhook.COLORS.GREEN,
-			description = "HiveMind VIP Server Monitor webhook delivery is working!",
+			description = "HiveMind VIP Server Monitor webhook delivery and custom icon rendering are active.",
 		}
 		local linkField = configureLinkField()
 		if linkField then
@@ -3434,22 +3560,23 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 
 		local uid = U.trim(G.Config.monitor.discordUserId)
 		local mention = (uid ~= "") and ("<@" .. uid .. "> ") or ""
-		local tag = isTest and "[TEST] " or ""
+		local tag = isTest and "TEST · LAG ALERT" or "LAG ALERT"
 		local autoOn = (G.Config.monitor.autoResetOnLag == true)
 
-		local desc = "Sustained server lag detected. Open **HiveMind → Monitor → Server Health & Reset** to kick everyone and reset the VIP server."
+		local desc = "Sustained server lag detected. Open **HiveMind > Monitor > Server Health & Reset** to kick everyone and refresh the VIP server."
 		if isTest then
-			desc = "This is a test of the 3-ping server lag alert burst."
+			desc = "Manual test of the 3-ping server lag alert burst. No players were kicked."
 		elseif autoOn then
 			desc = "Sustained server lag detected — **Auto-Reset is ON** and will kick everyone to refresh the VIP server."
 		end
 
 		local fields = {
-			{ name = "Ping", value = string.format("`%d ms`", pingMs or 0), inline = true },
-			{ name = "Physics FPS", value = string.format("`%d`", physFps or 0), inline = true },
-			{ name = "Server Uptime", value = "`" .. tostring(uptimeStr or "—") .. "`", inline = true },
-			{ name = E.players .. " Players", value = string.format("`%d / %d`", playerCount or 0, maxPlayers or 6), inline = true },
+			{ name = fieldTitle("Ping", "ping"), value = string.format("`%d ms`", pingMs or 0), inline = true },
+			{ name = fieldTitle("Physics FPS", "fps"), value = string.format("`%d`", physFps or 0), inline = true },
+			{ name = fieldTitle("Server Uptime", "uptime"), value = "`" .. tostring(uptimeStr or "--") .. "`", inline = true },
+			{ name = fieldTitle("Players", "players"), value = string.format("`%d / %d`", playerCount or 0, maxPlayers or 6), inline = true },
 			{ name = "Sustained", value = isTest and "`Manual test`" or string.format("`%ds`", sustainedSec or 0), inline = true },
+			{ name = "Auto-Reset", value = autoOn and "`Enabled`" or "`Off`", inline = true },
 		}
 		local linkField = configureLinkField()
 		if linkField then
@@ -3457,31 +3584,45 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 		end
 
 		local embed = {
-			title = E.alert .. (isTest and "  TEST — Server Lag Alert" or "  Server Lag Detected — Reset Recommended"),
-			color = isTest and Webhook.COLORS.ORANGE or Webhook.COLORS.RED,
+			author = makeAuthor(isTest and "TEST · SERVER LAG ALERT" or "SERVER LAG DETECTED", "mon-lag"),
+			title = isTest
+				and "Lag Alert Burst Preview"
+				or (autoOn and "Auto-Reset Triggering" or "VIP Server Reset Recommended"),
+			color = isTest and Webhook.COLORS.AMBER or Webhook.COLORS.RED,
 			description = desc,
 			fields = U.arr(fields),
 		}
 
-		local ok1, msg1 = Webhook.Send(embed, mention .. "🚨 " .. tag .. string.format("Server lag detected! Ping: %dms (1/3)", pingMs or 0))
+		local ok1, msg1 = Webhook.Send(
+			embed,
+			mention .. string.format("[%s 1/3] Sustained server lag — Ping: %dms (PhysFPS: %d)", tag, pingMs or 0, physFps or 0)
+		)
 		Env.tWait(1.5)
-		Webhook.Send(nil, mention .. "⚠️ " .. tag .. string.format("Server lagging — Ping: %dms · Uptime: %s (2/3)", pingMs or 0, tostring(uptimeStr or "—")))
+		Webhook.Send(
+			nil,
+			mention .. string.format("[%s 2/3] Server still lagging — Ping: %dms · Uptime: %s", tag, pingMs or 0, tostring(uptimeStr or "--"))
+		)
 		Env.tWait(1.5)
-		Webhook.Send(nil, mention .. "⚠️ " .. tag .. "Lag notice — open HiveMind Monitor to Kick All & Reset VIP server! (3/3)")
+		Webhook.Send(
+			nil,
+			mention .. string.format("[%s 3/3] Open HiveMind > Monitor to Kick All & Reset VIP server.", tag)
+		)
 		return ok1, msg1
 	end
 
 	function Webhook.SendServerResetNotification(targetCount, autoLeave, reasonText)
-		local embed = {
-			title = E.alert .. "  VIP Server Reset Started",
-			color = Webhook.COLORS.ORANGE,
-			description = string.format(
-				"Kicking **%d** player(s) to reset the VIP server.%s",
-				targetCount or 0,
-				autoLeave and " Host will leave afterward." or " Host will stay in server."
-			),
+		local fields = {
+			{
+				name = fieldTitle("Targets", "players"),
+				value = string.format("`%d player(s)`", targetCount or 0),
+				inline = true,
+			},
+			{
+				name = "Host Action",
+				value = autoLeave and "`Leave after sweep`" or "`Stay in server`",
+				inline = true,
+			},
 		}
-		local fields = {}
 		if type(reasonText) == "string" and reasonText ~= "" then
 			fields[#fields + 1] = {
 				name = "Reason",
@@ -3493,22 +3634,39 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 		if linkField then
 			fields[#fields + 1] = linkField
 		end
-		if #fields > 0 then
-			embed.fields = U.arr(fields)
-		end
+
+		local embed = {
+			author = makeAuthor("VIP SERVER RESET", "mon-reset"),
+			title = "Kick Sweep Started",
+			color = Webhook.COLORS.AMBER,
+			description = "Temporarily removing non-host players to refresh the VIP server instance.",
+			fields = U.arr(fields),
+		}
 		return Webhook.Send(embed)
 	end
 
 	function Webhook.SendServerResetCompleteNotification(remainingCount, autoLeave)
 		local rem = remainingCount or 0
+		local clean = (rem == 0)
 		local embed = {
-			title = E.stop .. (autoLeave and "  VIP Server Reset — Leaving" or "  VIP Server Reset — Done"),
-			color = (rem == 0) and Webhook.COLORS.GREEN or Webhook.COLORS.ORANGE,
-			description = string.format(
-				"Kick sweep finished with **%d** other player(s) remaining.%s",
-				rem,
-				autoLeave and " Host is disconnecting now to reset the server." or ""
-			),
+			author = makeAuthor("VIP SERVER RESET", clean and "mon-pass" or "mon-reset"),
+			title = autoLeave and "Sweep Complete — Leaving" or "Sweep Complete",
+			color = clean and Webhook.COLORS.GREEN or Webhook.COLORS.AMBER,
+			description = autoLeave
+				and "Kick sweep finished. Host is disconnecting now to complete the VIP server reset."
+				or "Kick sweep finished. Host remains in the server.",
+			fields = U.arr({
+				{
+					name = "Remaining",
+					value = string.format("`%d other player(s)`", rem),
+					inline = true,
+				},
+				{
+					name = "Host Action",
+					value = autoLeave and "`Disconnecting`" or "`Staying`",
+					inline = true,
+				},
+			}),
 		}
 		return Webhook.Send(embed)
 	end

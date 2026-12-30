@@ -32,6 +32,8 @@ local function defaultMonitor()
 		webhookEnabled = true,
 		webhookUrl = "",
 		discordUserId = "",
+		iconBaseUrl = "",
+		customEmojis = {},
 		mobileRenotifyInterval = 300,
 		mobileMode = "auto",
 		logLevel = "WARN",
@@ -196,6 +198,28 @@ function G.ApplyMonitorTable(tbl)
 		m.discordUserId = U.trim(v)
 	end
 
+	v, has = pick(tbl, "iconBaseUrl", "ICON_BASE_URL")
+	if has and type(v) == "string" then
+		local cleanIconUrl = U.trim(v)
+		if cleanIconUrl == "" or string.match(cleanIconUrl, "^https://") then
+			m.iconBaseUrl = cleanIconUrl
+		end
+	end
+
+	v, has = pick(tbl, "customEmojis", "CUSTOM_EMOJIS")
+	if has and type(v) == "table" then
+		local cleanMap = {}
+		for k, em in pairs(v) do
+			if type(k) == "string" and type(em) == "string" then
+				local trimmed = U.trim(em)
+				if string.match(trimmed, "^<a?:[%w_]+:%d+>$") then
+					cleanMap[U.trim(k)] = trimmed
+				end
+			end
+		end
+		m.customEmojis = cleanMap
+	end
+
 	v, has = pick(tbl, "mobileMode", "MOBILE_MODE")
 	if has then
 		if v == true or v == "mobile" then
@@ -356,6 +380,8 @@ function G.SaveConfig()
 			webhookEnabled = m.webhookEnabled == true,
 			webhookUrl = U.trim(m.webhookUrl),
 			discordUserId = U.trim(m.discordUserId),
+			iconBaseUrl = U.trim(m.iconBaseUrl or ""),
+			customEmojis = m.customEmojis or {},
 			mobileRenotifyInterval = m.mobileRenotifyInterval,
 			mobileMode = m.mobileMode,
 			logLevel = m.logLevel,

@@ -202,6 +202,59 @@ export function validateLuaBundle(src) {
   };
 }
 
+export function validateWebhookAssets() {
+  const errors = [];
+  const webhookFile = path.join(SRC_DIR, "monitor", "webhook.lua");
+  if (!fs.existsSync(webhookFile)) {
+    return { ok: false, errors: ["Missing src/monitor/webhook.lua"], iconCount: 0 };
+  }
+  const src = fs.readFileSync(webhookFile, "utf8");
+
+  // Strict zero-Unicode-emoji policy across monitor webhook payloads
+  const emojiMatch = src.match(/[\p{Extended_Pictographic}\uFE0F]/u);
+  if (emojiMatch) {
+    const ch = emojiMatch[0];
+    const cp = ch.codePointAt(0)?.toString(16).toUpperCase();
+    errors.push(`Forbidden Unicode emoji/VS16 detected in src/monitor/webhook.lua: U+${cp}`);
+  }
+
+  // Verify every referenced iconUrl("<slug>") exists as a valid PNG under assets/icons/
+  const iconsDir = path.join(ROOT_DIR, "assets", "icons");
+  const slugs = new Set();
+  const re = /iconUrl\(\s*"([a-z0-9-]+)"\s*\)/g;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    slugs.add(m[1]);
+  }
+  const makeAuthorRe = /makeAuthor\(\s*"[^"]*"\s*,\s*(?:[^)]*?"([a-z0-9-]+)")/g;
+  while ((m = makeAuthorRe.exec(src)) !== null) {
+    slugs.add(m[1]);
+  }
+  // Catch string literals passed as the icon slug inside makeAuthor (e.g. ternaries)
+  const monSlugRe = /"(mon-[a-z0-9-]+|brand-hivemind)"/g;
+  while ((m = monSlugRe.exec(src)) !== null) {
+    slugs.add(m[1]);
+  }
+
+  for (const slug of slugs) {
+    const pngPath = path.join(iconsDir, `${slug}.png`);
+    if (!fs.existsSync(pngPath)) {
+      errors.push(`Missing webhook icon PNG: assets/icons/${slug}.png`);
+      continue;
+    }
+    const buf = fs.readFileSync(pngPath);
+    if (buf.length === 0 || buf.length >= 256 * 1024) {
+      errors.push(`Invalid size for assets/icons/${slug}.png (${buf.length} bytes)`);
+      continue;
+    }
+    if (buf.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") {
+      errors.push(`Invalid PNG header for assets/icons/${slug}.png`);
+    }
+  }
+
+  return { ok: errors.length === 0, errors, iconCount: slugs.size };
+}
+
 export function buildLuaBundle({ writeOutputs = true } = {}) {
   const parts = [];
   parts.push(
@@ -270,18 +323,23 @@ export function buildLuaBundle({ writeOutputs = true } = {}) {
     throw new Error(`Lua bundle validation failed:\n- ${check.errors.join("\n- ")}`);
   }
 
+  const webhookCheck = validateWebhookAssets();
+  if (!webhookCheck.ok) {
+    throw new Error(`Webhook asset/emoji validation failed:\n- ${webhookCheck.errors.join("\n- ")}`);
+  }
+
   if (writeOutputs) {
     fs.writeFileSync(OUT_FILE, bundle, "utf8");
   }
 
-  return { bundle, check, moduleCount: MODULE_ORDER.length };
+  return { bundle, check, webhookCheck, moduleCount: MODULE_ORDER.length };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { check, moduleCount } = buildLuaBundle({ writeOutputs: true });
+  const { check, webhookCheck, moduleCount } = buildLuaBundle({ writeOutputs: true });
   console.log(
     `[HiveMind build] Built ${moduleCount} modules -> main.lua (${check.lines} lines, ${(
       check.bytes / 1024
-    ).toFixed(1)} KB) — syntax, vararg, read-only & privacy checks OK.`
+    ).toFixed(1)} KB) — syntax, vararg, read-only, privacy, zero-emoji & ${webhookCheck.iconCount} webhook icon checks OK.`
   );
 }
