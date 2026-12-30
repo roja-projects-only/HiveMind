@@ -252,7 +252,8 @@ function N.doSync(reason)
 			end
 			ST.nextAt = nextT
 			if G.Buffer and (isTeleOnly or (doneAt - G.Buffer.windowStart) >= (G.Const.MIN_GRAPH_SEC or 2700)) then
-				T.resetBuf(true)
+				local endSnap = type(T.getLastEndSnap) == "function" and T.getLastEndSnap() or nil
+				T.resetBuf(true, endSnap)
 			end
 		else
 			if not ST.nextAt or ST.nextAt <= doneAt then

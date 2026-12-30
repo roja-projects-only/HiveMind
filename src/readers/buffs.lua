@@ -14,7 +14,7 @@ function B.read()
 	end
 	local bt = G.Mods.BuffTile
 	if not bt or type(bt.GetBuffTile) ~= "function" or type(Env.getUpval) ~= "function" then
-		return out
+		return out, false
 	end
 
 	local ok1, g1 = pcall(Env.getUpval, bt.GetBuffTile, 1)
@@ -22,7 +22,7 @@ function B.read()
 	local t1 = (ok1 and type(g1) == "table" and g1.TilesByTag) or nil
 	local t2 = (ok2 and type(g2) == "table" and g2.TilesByTag) or nil
 	if not t1 and not t2 then
-		return out
+		return out, false
 	end
 
 	local now = U.srvNow()
@@ -87,7 +87,7 @@ function B.read()
 		out[k] = Env.clamp(math.floor(scaled(tag, 0, 100, 86400) + 0.5), 0, 100)
 	end
 
-	return out
+	return out, true
 end
 
 G.Readers = G.Readers or {}

@@ -93,7 +93,8 @@ G.Account = {
 }
 
 G.Const = {
-	VERSION = "2.2.3",
+	VERSION = "2.3.0",
+	TELEMETRY_VERSION = "2.0",
 	DEFAULT_URL = "https://private-bss.vercel.app/api/ingest",
 	ICON_BASE_URL = "https://raw.githubusercontent.com/roja-projects-only/HiveMind/main/assets/icons",
 	ICON_VERSION = "1",
@@ -108,6 +109,7 @@ G.Const = {
 	MAX_BUFFER_AGE_SEC = 7200,
 	BUFF_SEC = 6,
 	HONEY_SEC = 60,
+	PERF_SEC = 30,
 }
 
 G.State = {
@@ -200,6 +202,38 @@ G.Data = {
 	vic = {
 		["Vicious Bee"] = true,
 		["Gifted Vicious Bee"] = true,
+	},
+	tokenIcons = {
+		["1442863423"] = "Blue Boost",
+		["1442859163"] = "Red Boost",
+		["1629649299"] = "Focus",
+		["65867881"] = "Haste",
+		["253828517"] = "Melody",
+		["1472256444"] = "Baby Love",
+		["1629547638"] = "Token Link",
+		["8083436978"] = "Inflate Balloons",
+		["8083943936"] = "Surprise Party",
+		["4528414666"] = "Summon Frog",
+		["4889322534"] = "Fuzz Bombs",
+		["4889470194"] = "Pollen Haze",
+		["2000457501"] = "Inspire",
+		["2499514197"] = "Honey Mark",
+		["2499540966"] = "Pollen Mark",
+		["6077288982"] = "Festive Mark",
+		["1104415222"] = "Scratch",
+		["4528379338"] = "Mark Surge",
+	},
+	rangeBuffs = {
+		"blessing",
+		"bloat",
+		"tideblessing",
+		"clock",
+		"mondo",
+		"comforting",
+		"motivating",
+		"satisfying",
+		"refreshing",
+		"invigorating",
 	},
 	zones = {},
 }

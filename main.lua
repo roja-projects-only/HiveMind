@@ -128,7 +128,8 @@ _G.BlueHiveSync._mods["core/state"] = function()
 	}
 
 	G.Const = {
-		VERSION = "2.2.3",
+		VERSION = "2.3.0",
+		TELEMETRY_VERSION = "2.0",
 		DEFAULT_URL = "https://private-bss.vercel.app/api/ingest",
 		ICON_BASE_URL = "https://raw.githubusercontent.com/roja-projects-only/HiveMind/main/assets/icons",
 		ICON_VERSION = "1",
@@ -143,6 +144,7 @@ _G.BlueHiveSync._mods["core/state"] = function()
 		MAX_BUFFER_AGE_SEC = 7200,
 		BUFF_SEC = 6,
 		HONEY_SEC = 60,
+		PERF_SEC = 30,
 	}
 
 	G.State = {
@@ -235,6 +237,38 @@ _G.BlueHiveSync._mods["core/state"] = function()
 		vic = {
 			["Vicious Bee"] = true,
 			["Gifted Vicious Bee"] = true,
+		},
+		tokenIcons = {
+			["1442863423"] = "Blue Boost",
+			["1442859163"] = "Red Boost",
+			["1629649299"] = "Focus",
+			["65867881"] = "Haste",
+			["253828517"] = "Melody",
+			["1472256444"] = "Baby Love",
+			["1629547638"] = "Token Link",
+			["8083436978"] = "Inflate Balloons",
+			["8083943936"] = "Surprise Party",
+			["4528414666"] = "Summon Frog",
+			["4889322534"] = "Fuzz Bombs",
+			["4889470194"] = "Pollen Haze",
+			["2000457501"] = "Inspire",
+			["2499514197"] = "Honey Mark",
+			["2499540966"] = "Pollen Mark",
+			["6077288982"] = "Festive Mark",
+			["1104415222"] = "Scratch",
+			["4528379338"] = "Mark Surge",
+		},
+		rangeBuffs = {
+			"blessing",
+			"bloat",
+			"tideblessing",
+			"clock",
+			"mondo",
+			"comforting",
+			"motivating",
+			"satisfying",
+			"refreshing",
+			"invigorating",
 		},
 		zones = {},
 	}
@@ -1151,6 +1185,194 @@ _G.BlueHiveSync._mods["readers/stats"] = function()
 		return o
 	end
 
+	function R.cloneNumericMap(tbl)
+		local out = {}
+		if type(tbl) == "table" then
+			for k, v in pairs(tbl) do
+				local n = tonumber(v)
+				if n and n == n then
+					out[tostring(k)] = n
+				end
+			end
+		end
+		return out
+	end
+
+	function R.diffNumericMaps(a, b, maxKeys)
+		local out = {}
+		if type(b) ~= "table" then
+			return out
+		end
+		local items = {}
+		for k, vb in pairs(b) do
+			local va = (type(a) == "table" and tonumber(a[k])) or 0
+			local d = vb - va
+			if d > 0 then
+				items[#items + 1] = { k = k, d = d }
+			end
+		end
+		if maxKeys and #items > maxKeys then
+			table.sort(items, function(x, y)
+				return x.d > y.d
+			end)
+			for i = 1, maxKeys do
+				out[items[i].k] = items[i].d
+			end
+		else
+			for i = 1, #items do
+				out[items[i].k] = items[i].d
+			end
+		end
+		return out
+	end
+
+	function R.balloon(st)
+		if type(st) ~= "table" or type(st.HiveBalloon) ~= "table" then
+			return nil
+		end
+		local hb = st.HiveBalloon
+		return {
+			pollen = tonumber(hb.Pollen) or 0,
+			pollenReached = tonumber(hb.PollenReached) or 0,
+			lastDecay = tonumber(hb.LastDecayUpdate) or 0,
+		}
+	end
+
+	function R.pollenSnap(st)
+		local out = {
+			all = 0,
+			converted = 0,
+			convertedAtHive = 0,
+			colors = {},
+			zones = {},
+			byTag = {},
+		}
+		if type(st) ~= "table" or type(st.Totals) ~= "table" or type(st.Totals.Pollen) ~= "table" then
+			return out
+		end
+		local p = st.Totals.Pollen
+		out.all = tonumber(p.All) or 0
+		out.converted = tonumber(p.Converted) or 0
+		out.convertedAtHive = tonumber(p.ConvertedAtHive) or 0
+		out.colors = R.cloneNumericMap(p.Colors)
+		out.zones = R.cloneNumericMap(p.Zones)
+		out.byTag = R.cloneNumericMap(p.ByTag)
+		return out
+	end
+
+	function R.collectiblesSnap(st)
+		if type(st) ~= "table" or type(st.Totals) ~= "table" then
+			return {}
+		end
+		return R.cloneNumericMap(st.Totals.Collectibles)
+	end
+
+	function R.happeningsSnap(st)
+		if type(st) ~= "table" or type(st.Totals) ~= "table" then
+			return {}
+		end
+		return R.cloneNumericMap(st.Totals.Happenings)
+	end
+
+	function R.farmingScalars(st)
+		local out = {
+			conversionLinks = 0,
+			starsCaught = 0,
+			coconutsCaught = 0,
+			coconutsSpawned = 0,
+			numHoneyToggles = 0,
+			flowersPollinated = 0,
+			honeyFromPetals = 0,
+			bloomsDefeated = 0,
+			farmedHoney = 0,
+		}
+		if type(st) ~= "table" or type(st.Totals) ~= "table" then
+			return out
+		end
+		local tot = st.Totals
+		out.conversionLinks = tonumber(tot["Conversion Links"]) or 0
+		out.starsCaught = tonumber(tot.StarsCaught) or 0
+		out.coconutsCaught = tonumber(tot.CoconutsCaught) or 0
+		out.coconutsSpawned = tonumber(tot.CoconutsSpawned) or 0
+		out.numHoneyToggles = tonumber(tot.NumHoneyToggles) or 0
+		out.flowersPollinated = tonumber(tot.FlowersPollinated) or 0
+		out.honeyFromPetals = tonumber(tot.HoneyFromPetals) or 0
+		out.farmedHoney = tonumber(tot.FarmedHoney) or 0
+		if type(tot.Blooms) == "table" and type(tot.Blooms.Defeated) == "table" then
+			out.bloomsDefeated = tonumber(tot.Blooms.Defeated.Any) or 0
+		end
+		return out
+	end
+
+	function R.abilitiesSnap(st)
+		local out = {}
+		if type(st) ~= "table" or type(st.Abilities) ~= "table" then
+			return out
+		end
+		for k, ab in pairs(st.Abilities) do
+			if type(ab) == "table" and type(ab.TriggerValues) == "table" then
+				out[tostring(k)] = tonumber(ab.TriggerValues[1]) or 0
+			end
+		end
+		return out
+	end
+
+	function R.hiveMeta(st)
+		if type(st) ~= "table" then
+			return nil
+		end
+		local beeCount = 0
+		local giftedCount = 0
+		local levelSum = 0
+		local hc = st.Honeycomb
+		if type(hc) == "table" then
+			for x = 1, 5 do
+				local col = hc["x" .. tostring(x)]
+				if type(col) == "table" then
+					for y = 1, 10 do
+						local c = col["y" .. tostring(y)]
+						if type(c) == "table" and c.Type then
+							beeCount = beeCount + 1
+							levelSum = levelSum + (tonumber(c.Lvl) or 0)
+							if type(c.Traits) == "table" then
+								for ti = 1, #c.Traits do
+									if c.Traits[ti] == "Gifted" then
+										giftedCount = giftedCount + 1
+										break
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		local combosCount = 0
+		if type(st.HiveCombos) == "table" and type(st.HiveCombos.Active) == "table" then
+			for _, v in pairs(st.HiveCombos.Active) do
+				if v then
+					combosCount = combosCount + 1
+				end
+			end
+		end
+		local hat = nil
+		if type(st.EquippedAccessories) == "table" and st.EquippedAccessories.Hat then
+			hat = tostring(st.EquippedAccessories.Hat)
+		end
+		local avgLvl = 0
+		if beeCount > 0 then
+			avgLvl = math.floor((levelSum / beeCount) * 100 + 0.5) / 100
+		end
+		return {
+			beeCount = beeCount,
+			giftedCount = giftedCount,
+			avgLevel = avgLvl,
+			collector = st.EquippedCollector and tostring(st.EquippedCollector) or nil,
+			hat = hat,
+			activeCombosCount = combosCount,
+		}
+	end
+
 	G.Readers = G.Readers or {}
 	G.Readers.Stats = R
 	return R
@@ -1298,7 +1520,7 @@ _G.BlueHiveSync._mods["readers/buffs"] = function()
 		end
 		local bt = G.Mods.BuffTile
 		if not bt or type(bt.GetBuffTile) ~= "function" or type(Env.getUpval) ~= "function" then
-			return out
+			return out, false
 		end
 
 		local ok1, g1 = pcall(Env.getUpval, bt.GetBuffTile, 1)
@@ -1306,7 +1528,7 @@ _G.BlueHiveSync._mods["readers/buffs"] = function()
 		local t1 = (ok1 and type(g1) == "table" and g1.TilesByTag) or nil
 		local t2 = (ok2 and type(g2) == "table" and g2.TilesByTag) or nil
 		if not t1 and not t2 then
-			return out
+			return out, false
 		end
 
 		local now = U.srvNow()
@@ -1371,7 +1593,7 @@ _G.BlueHiveSync._mods["readers/buffs"] = function()
 			out[k] = Env.clamp(math.floor(scaled(tag, 0, 100, 86400) + 0.5), 0, 100)
 		end
 
-		return out
+		return out, true
 	end
 
 	G.Readers = G.Readers or {}
@@ -1690,13 +1912,377 @@ _G.BlueHiveSync._mods["readers/beequips"] = function()
 	return R
 end
 
+-- >>> module: readers/perf.lua
+_G.BlueHiveSync._mods["readers/perf"] = function()
+	-- readers/perf.lua — Zero-allocation RenderStepped FPS/frame-time accumulator & ping/server reader.
+	local G = _G.BlueHiveSync
+	local Players = G.Services.Players
+	local LP = G.Account.LP
+	local ST = G.State
+
+	local P = {}
+
+	local RunService = nil
+	local StatsService = nil
+	pcall(function()
+		RunService = game:GetService("RunService")
+	end)
+	pcall(function()
+		StatsService = game:GetService("Stats")
+	end)
+
+	local frames = 0
+	local dtSum = 0
+	local maxDt = 0
+	local drops = 0
+	local freezes = 0
+	local hooked = false
+
+	local function round1(v)
+		if type(v) ~= "number" or v ~= v then
+			return nil
+		end
+		return math.floor(v * 10 + 0.5) / 10
+	end
+
+	function P.init()
+		if hooked or not RunService then
+			return
+		end
+		hooked = true
+		local ok, conn = pcall(function()
+			return RunService.RenderStepped:Connect(function(dt)
+				frames = frames + 1
+				dtSum = dtSum + dt
+				if dt > maxDt then
+					maxDt = dt
+				end
+				if dt > 0.05 then
+					drops = drops + 1
+				end
+				if dt > 0.25 then
+					freezes = freezes + 1
+				end
+			end)
+		end)
+		if ok and conn then
+			ST.conns[#ST.conns + 1] = conn
+		end
+	end
+
+	local function readPingMs()
+		local ping = nil
+		if StatsService then
+			pcall(function()
+				local net = StatsService:FindFirstChild("Network")
+				local ssi = net and net:FindFirstChild("ServerStatsItem")
+				local dp = ssi and ssi:FindFirstChild("Data Ping")
+				if dp and type(dp.GetValue) == "function" then
+					local v = tonumber(dp:GetValue())
+					if type(v) == "number" and v == v and v >= 0 then
+						ping = v
+					end
+				end
+			end)
+		end
+		if ping == nil then
+			pcall(function()
+				local np = LP:GetNetworkPing()
+				if type(np) == "number" and np == np and np >= 0 then
+					ping = np * 1000
+				end
+			end)
+		end
+		if ping == nil then
+			return nil
+		end
+		return math.floor(ping + 0.5)
+	end
+
+	local function readPhysFps()
+		local fps = nil
+		pcall(function()
+			local v = workspace:GetRealPhysicsFPS()
+			if type(v) == "number" and v == v and v >= 0 then
+				fps = round1(v)
+			end
+		end)
+		return fps
+	end
+
+	local function readUptimeSec()
+		local sec = nil
+		pcall(function()
+			local v = workspace.DistributedGameTime
+			if type(v) == "number" and v == v and v >= 0 then
+				sec = math.floor(v)
+			end
+		end)
+		return sec
+	end
+
+	function P.sample()
+		local curFrames = frames
+		local curDtSum = dtSum
+		local curMaxDt = maxDt
+		local curDrops = drops
+		local curFreezes = freezes
+
+		frames = 0
+		dtSum = 0
+		maxDt = 0
+		drops = 0
+		freezes = 0
+
+		local fps = nil
+		if curDtSum > 0 and curFrames > 0 then
+			fps = round1(curFrames / curDtSum)
+		end
+
+		return {
+			pingMs = readPingMs(),
+			fps = fps,
+			physFps = readPhysFps(),
+			maxFrameMs = math.floor(curMaxDt * 1000 + 0.5),
+			drops = curDrops,
+			freezes = curFreezes,
+			uptimeSec = readUptimeSec(),
+			players = #Players:GetPlayers(),
+			jobId = tostring(game.JobId or ""),
+		}
+	end
+
+	P.init()
+
+	G.Readers = G.Readers or {}
+	G.Readers.Perf = P
+	return P
+end
+
+-- >>> module: readers/events.lua
+_G.BlueHiveSync._mods["readers/events"] = function()
+	-- readers/events.lua — Passive read-only .OnClientEvent telemetry for verified non-shared events.
+	local G = _G.BlueHiveSync
+	local RS = G.Services.RS
+	local LP = G.Account.LP
+	local ST = G.State
+	local D = G.Data
+
+	local E = {}
+
+	local attached = false
+	local activeTokens = {}
+	local tokenStats = {}
+	local passiveUses = {}
+	local popStarPeaks = {}
+	local curPopBubbles = 0
+	local popStarGrowEvents = 0
+	local localBubbleBloatCollects = 0
+
+	local function ensureTokenStat(name)
+		local e = tokenStats[name]
+		if not e then
+			e = { s = 0, c = 0, e = 0, d = 0 }
+			tokenStats[name] = e
+		end
+		return e
+	end
+
+	local function flushPopStarPeak()
+		if curPopBubbles > 0 then
+			if #popStarPeaks < 40 then
+				popStarPeaks[#popStarPeaks + 1] = curPopBubbles
+			end
+			curPopBubbles = 0
+		end
+	end
+
+	local function connectRemote(eventsRoot, evName, fn)
+		local ev = eventsRoot:FindFirstChild(evName)
+		if not ev or not ev:IsA("RemoteEvent") then
+			return false
+		end
+		local ok, conn = pcall(function()
+			return ev.OnClientEvent:Connect(fn)
+		end)
+		if ok and conn then
+			ST.conns[#ST.conns + 1] = conn
+			return true
+		end
+		return false
+	end
+
+	function E.init()
+		if attached then
+			return
+		end
+		local eventsRoot = RS:FindFirstChild("Events")
+		if not eventsRoot then
+			return
+		end
+		attached = true
+
+		-- CollectibleEvent: track whitelisted non-shared bee ability tokens only
+		connectRemote(eventsRoot, "CollectibleEvent", function(action, data)
+			pcall(function()
+				if action == "Spawn" and type(data) == "table" then
+					local icon = tostring(data.Icon or "")
+					local assetId = string.match(icon, "%d+")
+					local tokenName = assetId and D.tokenIcons and D.tokenIcons[assetId] or nil
+					if not tokenName then
+						return
+					end
+					local entry = ensureTokenStat(tokenName)
+					entry.s = entry.s + 1
+					if data.ID ~= nil then
+						activeTokens[data.ID] = {
+							name = tokenName,
+							dur = tonumber(data.Dur) or 15,
+							spawnTime = tonumber(data.SpawnTime),
+							spawnClock = os.clock(),
+						}
+					end
+				elseif action == "Collect" and type(data) == "table" then
+					local id = data.ID
+					local tok = (id ~= nil) and activeTokens[id] or nil
+					if tok then
+						activeTokens[id] = nil
+						local entry = ensureTokenStat(tok.name)
+						entry.c = entry.c + 1
+					end
+				elseif action == "Destroy" then
+					local id = data
+					local tok = (id ~= nil) and activeTokens[id] or nil
+					if tok then
+						activeTokens[id] = nil
+						local entry = ensureTokenStat(tok.name)
+						entry.d = entry.d + 1
+					end
+				end
+			end)
+		end)
+
+		-- PlayerAbilityEvent: passive activations (Action == "Use")
+		connectRemote(eventsRoot, "PlayerAbilityEvent", function(payload)
+			pcall(function()
+				if type(payload) ~= "table" then
+					return
+				end
+				for passiveName, info in pairs(payload) do
+					if type(info) == "table" and info.Action == "Use" then
+						local k = tostring(passiveName)
+						passiveUses[k] = (passiveUses[k] or 0) + 1
+					end
+				end
+			end)
+		end)
+
+		-- LocalFX: strict local-player ownership check (payload.Char == LP.Character)
+		connectRemote(eventsRoot, "LocalFX", function(fxName, payload)
+			pcall(function()
+				if type(payload) ~= "table" or payload.Char ~= LP.Character then
+					return
+				end
+				if fxName == "PopStar" then
+					local b = tonumber(payload.Bubbles) or 0
+					if payload.Action == "Pop" or payload.Action == "End" then
+						if b > curPopBubbles then
+							curPopBubbles = b
+						end
+						flushPopStarPeak()
+					elseif b > 0 then
+						popStarGrowEvents = popStarGrowEvents + 1
+						if b < curPopBubbles then
+							flushPopStarPeak()
+						end
+						if b > curPopBubbles then
+							curPopBubbles = b
+						end
+					end
+				elseif fxName == "BubbleBloatCollect" then
+					localBubbleBloatCollects = localBubbleBloatCollects + 1
+				end
+			end)
+		end)
+	end
+
+	function E.sweepExpired()
+		local serverTickObj = workspace:FindFirstChild("ServerTick")
+		local serverTick = (serverTickObj and serverTickObj:IsA("ValueBase")) and tonumber(serverTickObj.Value) or nil
+		local nowClk = os.clock()
+		local expiredIds = {}
+		for id, tok in pairs(activeTokens) do
+			local isExp = false
+			if serverTick and tok.spawnTime and tok.dur then
+				if (serverTick - tok.spawnTime) >= tok.dur then
+					isExp = true
+				end
+			elseif (nowClk - tok.spawnClock) >= ((tok.dur or 15) + 1) then
+				isExp = true
+			end
+			if isExp then
+				expiredIds[#expiredIds + 1] = id
+			end
+		end
+		for i = 1, #expiredIds do
+			local id = expiredIds[i]
+			local tok = activeTokens[id]
+			if tok then
+				activeTokens[id] = nil
+				local entry = ensureTokenStat(tok.name)
+				entry.e = entry.e + 1
+			end
+		end
+	end
+
+	function E.snapshot()
+		E.sweepExpired()
+		local effCopy = {}
+		for name, st in pairs(tokenStats) do
+			effCopy[name] = { s = st.s, c = st.c, e = st.e, d = st.d }
+		end
+		local usesCopy = {}
+		for name, n in pairs(passiveUses) do
+			usesCopy[name] = n
+		end
+		local peaksCopy = {}
+		for i = 1, #popStarPeaks do
+			peaksCopy[i] = popStarPeaks[i]
+		end
+		return {
+			tokenEfficiency = effCopy,
+			passiveUses = usesCopy,
+			popStar = {
+				peaks = G.Util.arr(peaksCopy),
+				activePeak = curPopBubbles,
+				growEvents = popStarGrowEvents,
+				bloatCollects = localBubbleBloatCollects,
+			},
+		}
+	end
+
+	function E.reset()
+		tokenStats = {}
+		passiveUses = {}
+		popStarPeaks = {}
+		curPopBubbles = 0
+		popStarGrowEvents = 0
+		localBubbleBloatCollects = 0
+	end
+
+	G.Readers = G.Readers or {}
+	G.Readers.Events = E
+	return E
+end
+
 -- >>> module: readers/telemetry.lua
 _G.BlueHiveSync._mods["readers/telemetry"] = function()
-	-- readers/telemetry.lua — Hourly rolling StatMonitor buffer + crash/rejoin backup.
+	-- readers/telemetry.lua — Hourly rolling StatMonitor v2.0 buffer + crash/rejoin backup.
 	local G = _G.BlueHiveSync
 	local U = G.Util
 	local Env = G.Env
 	local Const = G.Const
+	local D = G.Data
 	local LP = G.Account.LP
 	local BADGE = G.Account.BADGE
 	local Stats = G.Readers.Stats
@@ -1704,21 +2290,110 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 	local Buffs = G.Readers.Buffs
 
 	local T = {}
+	local lastEndSnap = nil
 
-	function T.newBuf(o12, ss, sl)
+	local function defaultQuality()
+		return {
+			buffSamplesActual = 0,
+			buffReadFails = 0,
+			cacheReadFails = 0,
+			honeySamplesActual = 0,
+			perfSamplesActual = 0,
+			maxSampleGapSec = 0,
+			duplicateDrops = 0,
+			resumedFromDisk = false,
+			rejoinedServer = false,
+			gapBeforeWindowSec = 0,
+			collectorErrors = {},
+		}
+	end
+
+	local function recordCollectorError(buf, msg)
+		if not buf or not buf.quality then
+			return
+		end
+		local errs = buf.quality.collectorErrors
+		if type(errs) ~= "table" then
+			errs = {}
+			buf.quality.collectorErrors = errs
+		end
+		if #errs < 10 then
+			errs[#errs + 1] = tostring(msg):sub(1, 100)
+		end
+	end
+
+	local function readUptimeSec()
+		local sec = nil
+		pcall(function()
+			local v = workspace.DistributedGameTime
+			if type(v) == "number" and v == v and v >= 0 then
+				sec = math.floor(v)
+			end
+		end)
+		return sec
+	end
+
+	local function readHatName(st)
+		if type(st) == "table" and type(st.EquippedAccessories) == "table" and st.EquippedAccessories.Hat then
+			return tostring(st.EquippedAccessories.Hat)
+		end
+		return nil
+	end
+
+	local function readCollectorName(st)
+		if type(st) == "table" and st.EquippedCollector then
+			return tostring(st.EquippedCollector)
+		end
+		return nil
+	end
+
+	function T.newBuf(o12, ss, sl, seed)
 		local now = os.time()
 		local st = Stats.readCache()
-		local ch = (st and tonumber(st.Honey)) or 0
-		local cl = (st and st.Totals and tonumber(st.Totals.Honey)) or ch
+		local ch = (seed and seed.ch) or (st and tonumber(st.Honey)) or 0
+		local cl = (seed and seed.cl) or (st and st.Totals and tonumber(st.Totals.Honey)) or ch
+		local wStart = (seed and seed.now) or now
+		local startCounters = (seed and seed.counters) or Stats.totals(st)
+		local startPollen = (seed and seed.pollen) or Stats.pollenSnap(st)
+		local startCollectibles = (seed and seed.collectibles) or Stats.collectiblesSnap(st)
+		local startHappenings = (seed and seed.happenings) or Stats.happeningsSnap(st)
+		local startScalars = (seed and seed.scalars) or Stats.farmingScalars(st)
+		local startAbilities = (seed and seed.abilities) or Stats.abilitiesSnap(st)
+		local startBalloon = nil
+		if seed and seed.hasBalloon then
+			startBalloon = seed.balloon
+		else
+			startBalloon = Stats.balloon(st)
+		end
+		local q = defaultQuality()
+		if seed and seed.now then
+			q.gapBeforeWindowSec = math.max(0, now - seed.now)
+		end
 		return {
-			windowStart = now,
+			windowStart = wStart,
 			lastBuffTick = -1,
-			lastHoneyMin = -1,
+			lastBuffSampleAt = now,
+			lastHoneyMin = 0,
 			last12hIdx = -1,
-			sessionStart = ss or now,
+			sessionStart = ss or wStart,
 			sessionStartLifetimeHoney = sl or cl,
-			startCounters = Stats.totals(st),
-			honeyPerMin = { { m = 0, h = ch, lh = cl } },
+			startCounters = startCounters,
+			startPollen = startPollen,
+			startCollectibles = startCollectibles,
+			startHappenings = startHappenings,
+			startScalars = startScalars,
+			startAbilities = startAbilities,
+			startBalloon = startBalloon,
+			balloonPeak = startBalloon and math.max(startBalloon.pollen or 0, startBalloon.pollenReached or 0) or 0,
+			lastBalloonPollen = startBalloon and startBalloon.pollen or nil,
+			balloon = {},
+			perf = {},
+			hiveChanges = {},
+			lastHat = readHatName(st),
+			lastCollector = readCollectorName(st),
+			lastSigHash = "",
+			buffRanges = {},
+			honeyPerMin = { { m = 0, t = 0, h = ch, lh = cl } },
 			honey12h = o12 or { { t = 0, h = ch } },
 			backpack = {},
 			statusChanges = {},
@@ -1726,6 +2401,10 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 			buffs = {},
 			lastBuffVals = {},
 			disconnects = 0,
+			serverChanges = 0,
+			lastJobId = tostring(game.JobId or ""),
+			uptimeStart = readUptimeSec(),
+			quality = q,
 		}
 	end
 
@@ -1738,14 +2417,50 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 	local restored = U.readJson(Const.BUF_FILE)
 	local maxBufAge = Const.MAX_BUFFER_AGE_SEC or 7200
 	if G.State.resumedSession and restored and type(restored.windowStart) == "number" and (os.time() - restored.windowStart <= maxBufAge) then
-		local listKeys = { "lastBuffVals", "buffs", "backpack", "statusChanges", "fields", "honeyPerMin", "honey12h", "startCounters" }
+		local listKeys = {
+			"lastBuffVals",
+			"buffs",
+			"backpack",
+			"statusChanges",
+			"fields",
+			"honeyPerMin",
+			"honey12h",
+			"startCounters",
+			"perf",
+			"balloon",
+			"hiveChanges",
+			"buffRanges",
+		}
 		for i = 1, #listKeys do
 			local k = listKeys[i]
 			restored[k] = restored[k] or {}
 		end
+		if type(restored.quality) ~= "table" then
+			restored.quality = defaultQuality()
+		else
+			local def = defaultQuality()
+			for k, v in pairs(def) do
+				if restored.quality[k] == nil then
+					restored.quality[k] = v
+				end
+			end
+		end
+		restored.quality.resumedFromDisk = true
 		if G.State.rejoinedServer then
 			restored.disconnects = (tonumber(restored.disconnects) or 0) + 1
+			restored.serverChanges = (tonumber(restored.serverChanges) or 0) + 1
+			restored.quality.rejoinedServer = true
 		end
+		-- Backward-compatible defaults for newly added baseline snapshots
+		local stNow = Stats.readCache()
+		restored.startPollen = restored.startPollen or Stats.pollenSnap(stNow)
+		restored.startCollectibles = restored.startCollectibles or Stats.collectiblesSnap(stNow)
+		restored.startHappenings = restored.startHappenings or Stats.happeningsSnap(stNow)
+		restored.startScalars = restored.startScalars or Stats.farmingScalars(stNow)
+		restored.startAbilities = restored.startAbilities or Stats.abilitiesSnap(stNow)
+		restored.lastJobId = tostring(game.JobId or restored.lastJobId or "")
+		restored.serverChanges = tonumber(restored.serverChanges) or 0
+		restored.balloonPeak = tonumber(restored.balloonPeak) or 0
 		G.Buffer = restored
 		saveBufNow()
 	else
@@ -1759,7 +2474,11 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 		saveBufNow()
 	end
 
-	function T.resetBuf(keep)
+	function T.getLastEndSnap()
+		return lastEndSnap
+	end
+
+	function T.resetBuf(keep, seed)
 		local o12, ss, sl, pe, pa
 		local old = G.Buffer
 		if keep and old then
@@ -1773,18 +2492,50 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 			end
 			ss = old.sessionStart
 			sl = old.sessionStartLifetimeHoney
-			local st = Stats.readCache()
-			local cl = (st and st.Totals and tonumber(st.Totals.Honey)) or 0
+			local cl = (seed and seed.cl)
+			if not cl then
+				local st = Stats.readCache()
+				cl = (st and st.Totals and tonumber(st.Totals.Honey)) or 0
+			end
 			if #old.honeyPerMin >= 2 then
 				local f = old.honeyPerMin[1]
 				pe = math.max(0, cl - (tonumber(f.lh) or tonumber(f.h) or 0))
 			end
 			pa = math.floor(math.max(0, cl - sl) / math.max(60, os.time() - ss) * 3600)
 		end
-		G.Buffer = T.newBuf(o12, ss, sl)
+		if G.Readers and G.Readers.Events and type(G.Readers.Events.reset) == "function" then
+			pcall(G.Readers.Events.reset)
+		end
+		G.Buffer = T.newBuf(o12, ss, sl, seed)
 		G.Buffer.prevHoneyEarned = pe
 		G.Buffer.prevHourlyAvg = pa
+		lastEndSnap = nil
 		T.saveBuf()
+	end
+
+	local function updateBuffRanges(buf, snap)
+		local keys = D.rangeBuffs
+		if not keys then
+			return
+		end
+		for i = 1, #keys do
+			local k = keys[i]
+			local v = tonumber(snap[k])
+			if v ~= nil then
+				local r = buf.buffRanges[k]
+				if not r then
+					buf.buffRanges[k] = { s = v, min = v, max = v, e = v }
+				else
+					if v < r.min then
+						r.min = v
+					end
+					if v > r.max then
+						r.max = v
+					end
+					r.e = v
+				end
+			end
+		end
 	end
 
 	function T.sampleBuff()
@@ -1792,9 +2543,18 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 		if not G.Config.recordGraphs or not buf then
 			return
 		end
-		local el = math.max(0, os.time() - buf.windowStart)
+		local now = os.time()
+		local el = math.max(0, now - buf.windowStart)
 		local sec = math.min(3600, el)
 		local tick = Env.clamp(math.floor(el / Const.BUFF_SEC), 0, 600)
+
+		if buf.lastBuffSampleAt then
+			local gap = math.max(0, now - buf.lastBuffSampleAt)
+			if gap > (buf.quality.maxSampleGapSec or 0) then
+				buf.quality.maxSampleGapSec = gap
+			end
+		end
+		buf.lastBuffSampleAt = now
 
 		local st, f = World.state()
 		G.Live.state = st
@@ -1826,24 +2586,119 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 
 		if tick ~= buf.lastBuffTick then
 			buf.lastBuffTick = tick
-			local snap = Buffs.read()
-			for k, v in pairs(snap) do
-				if buf.lastBuffVals[k] ~= v then
-					buf.lastBuffVals[k] = v
-					buf.buffs[k] = buf.buffs[k] or {}
-					buf.buffs[k][#buf.buffs[k] + 1] = { tick, v }
+			local okCall, snap, buffOk = pcall(Buffs.read)
+			if not okCall then
+				buf.quality.buffReadFails = (buf.quality.buffReadFails or 0) + 1
+				recordCollectorError(buf, "Buffs.read: " .. tostring(snap))
+			elseif buffOk == false then
+				buf.quality.buffReadFails = (buf.quality.buffReadFails or 0) + 1
+			elseif type(snap) == "table" then
+				buf.quality.buffSamplesActual = (buf.quality.buffSamplesActual or 0) + 1
+				for k, v in pairs(snap) do
+					if buf.lastBuffVals[k] ~= v then
+						buf.lastBuffVals[k] = v
+						buf.buffs[k] = buf.buffs[k] or {}
+						buf.buffs[k][#buf.buffs[k] + 1] = { tick, v }
+					end
 				end
+				updateBuffRanges(buf, snap)
+				G.Live.blessing = snap.blessing or 0
+				G.Live.bloat = snap.bloat or 0
+				G.Live.tide = snap.tideblessing or 0
+				G.Live.n = {
+					com = snap.comforting or 0,
+					mot = snap.motivating or 0,
+					sat = snap.satisfying or 0,
+					ref = snap.refreshing or 0,
+					inv = snap.invigorating or 0,
+				}
 			end
-			G.Live.blessing = snap.blessing or 0
-			G.Live.bloat = snap.bloat or 0
-			G.Live.tide = snap.tideblessing or 0
-			G.Live.n = {
-				com = snap.comforting or 0,
-				mot = snap.motivating or 0,
-				sat = snap.satisfying or 0,
-				ref = snap.refreshing or 0,
-				inv = snap.invigorating or 0,
-			}
+		end
+
+		if G.Readers and G.Readers.Events and type(G.Readers.Events.sweepExpired) == "function" then
+			pcall(G.Readers.Events.sweepExpired)
+		end
+	end
+
+	function T.samplePerf()
+		local buf = G.Buffer
+		if not G.Config.recordGraphs or not buf then
+			return
+		end
+		local el = math.max(0, os.time() - buf.windowStart)
+		local sec = math.min(3600, el)
+
+		if G.Readers and G.Readers.Perf and type(G.Readers.Perf.sample) == "function" then
+			local okP, ps = pcall(G.Readers.Perf.sample)
+			if okP and type(ps) == "table" then
+				if #buf.perf < 130 then
+					buf.perf[#buf.perf + 1] = {
+						sec,
+						ps.pingMs ~= nil and ps.pingMs or -1,
+						ps.fps ~= nil and ps.fps or -1,
+						ps.physFps ~= nil and ps.physFps or -1,
+						ps.maxFrameMs or 0,
+						ps.drops or 0,
+						ps.freezes or 0,
+						ps.players or 0,
+					}
+				end
+				buf.quality.perfSamplesActual = (buf.quality.perfSamplesActual or 0) + 1
+				if ps.jobId and ps.jobId ~= "" and buf.lastJobId and buf.lastJobId ~= "" and ps.jobId ~= buf.lastJobId then
+					buf.serverChanges = (tonumber(buf.serverChanges) or 0) + 1
+					buf.lastJobId = ps.jobId
+				elseif ps.jobId and ps.jobId ~= "" then
+					buf.lastJobId = ps.jobId
+				end
+			elseif not okP then
+				recordCollectorError(buf, "Perf.sample: " .. tostring(ps))
+			end
+		end
+
+		local st = Stats.readCache()
+		local b = Stats.balloon(st)
+		if b then
+			local pk = math.max(b.pollen or 0, b.pollenReached or 0)
+			if pk > (buf.balloonPeak or 0) then
+				buf.balloonPeak = pk
+			end
+			if #buf.balloon < 130 and (buf.lastBalloonPollen == nil or buf.lastBalloonPollen ~= b.pollen) then
+				buf.lastBalloonPollen = b.pollen
+				buf.balloon[#buf.balloon + 1] = { sec, b.pollen }
+			end
+		end
+	end
+
+	local function checkHiveChanges(buf, st, sec)
+		if #buf.hiveChanges >= 25 then
+			return
+		end
+		local curHat = readHatName(st)
+		local prevHat = buf.lastHat
+		if curHat and prevHat and curHat ~= prevHat then
+			buf.hiveChanges[#buf.hiveChanges + 1] = { sec, "hat", prevHat .. " -> " .. curHat }
+		end
+		if curHat then
+			buf.lastHat = curHat
+		end
+
+		local curCol = readCollectorName(st)
+		local prevCol = buf.lastCollector
+		if curCol and prevCol and curCol ~= prevCol then
+			buf.hiveChanges[#buf.hiveChanges + 1] = { sec, "collector", prevCol .. " -> " .. curCol }
+		end
+		if curCol then
+			buf.lastCollector = curCol
+		end
+
+		local curSig = T.computeStructuralSig(st)
+		if curSig ~= "" and buf.lastSigHash and buf.lastSigHash ~= "" and curSig ~= buf.lastSigHash then
+			if curHat == prevHat and curCol == prevCol then
+				buf.hiveChanges[#buf.hiveChanges + 1] = { sec, "hive", "layout/stats changed" }
+			end
+		end
+		if curSig ~= "" then
+			buf.lastSigHash = curSig
 		end
 	end
 
@@ -1854,6 +2709,7 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 		end
 		local st = Stats.readCache()
 		if not st then
+			buf.quality.cacheReadFails = (buf.quality.cacheReadFails or 0) + 1
 			return
 		end
 		local el = math.max(0, os.time() - buf.windowStart)
@@ -1861,14 +2717,17 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 		local ch = tonumber(st.Honey) or 0
 		local cl = (st.Totals and tonumber(st.Totals.Honey)) or ch
 
-		if m ~= buf.lastHoneyMin then
+		if m > (buf.lastHoneyMin or 0) then
 			buf.lastHoneyMin = m
-			buf.honeyPerMin[#buf.honeyPerMin + 1] = { m = m, h = ch, lh = cl }
+			buf.honeyPerMin[#buf.honeyPerMin + 1] = { m = m, t = el, h = ch, lh = cl }
+			buf.quality.honeySamplesActual = (buf.quality.honeySamplesActual or 0) + 1
 			local f = buf.honeyPerMin[1]
 			if f and el >= 60 then
 				local gain = math.max(0, cl - (tonumber(f.lh) or tonumber(f.h) or 0))
 				G.Live.estHph = math.floor(gain / el * 3600)
 			end
+		elseif m < (buf.lastHoneyMin or 0) then
+			buf.quality.duplicateDrops = (buf.quality.duplicateDrops or 0) + 1
 		end
 
 		local h12 = Env.clamp(math.floor(el / 240), 0, 15) + 165
@@ -1880,6 +2739,7 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 			end
 		end
 
+		pcall(checkHiveChanges, buf, st, math.min(3600, el))
 		T.saveBuf()
 	end
 
@@ -1905,13 +2765,44 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 		local cc = Stats.totals(st)
 		local sc = buf.startCounters or {}
 
+		local endPollen = Stats.pollenSnap(st)
+		local endCollectibles = Stats.collectiblesSnap(st)
+		local endHappenings = Stats.happeningsSnap(st)
+		local endScalars = Stats.farmingScalars(st)
+		local endAbilities = Stats.abilitiesSnap(st)
+		local endBalloon = Stats.balloon(st)
+		local endHiveMeta = Stats.hiveMeta(st)
+
+		if not isTest then
+			lastEndSnap = {
+				now = now,
+				ch = ch,
+				cl = cl,
+				counters = cc,
+				pollen = endPollen,
+				collectibles = endCollectibles,
+				happenings = endHappenings,
+				scalars = endScalars,
+				abilities = endAbilities,
+				balloon = endBalloon,
+				hasBalloon = true,
+				hiveMeta = endHiveMeta,
+			}
+		end
+
 		local hl = {}
 		for i = 1, #buf.honeyPerMin do
 			hl[i] = buf.honeyPerMin[i]
 		end
-		local em = Env.clamp(math.floor(math.max(0, now - buf.windowStart) / 60), 0, 60)
-		if #hl == 0 or hl[#hl].m ~= em then
-			hl[#hl + 1] = { m = em, h = ch, lh = cl }
+		local el = math.max(0, now - buf.windowStart)
+		local em = Env.clamp(math.floor(el / 60), 0, 60)
+		if #hl == 0 then
+			hl[1] = { m = em, t = el, h = ch, lh = cl }
+		elseif em > (hl[#hl].m or 0) then
+			hl[#hl + 1] = { m = em, t = el, h = ch, lh = cl }
+		else
+			-- Update latest point in place instead of creating a duplicate minute entry
+			hl[#hl] = { m = hl[#hl].m, t = el, h = ch, lh = cl }
 		end
 
 		local buffsOut = {}
@@ -1923,8 +2814,49 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 			end
 		end
 
+		local evSnap = {
+			tokenEfficiency = {},
+			passiveUses = {},
+			popStar = { peaks = U.arr({}), activePeak = 0, growEvents = 0, bloatCollects = 0 },
+		}
+		if G.Readers and G.Readers.Events and type(G.Readers.Events.snapshot) == "function" then
+			local okE, resE = pcall(G.Readers.Events.snapshot)
+			if okE and type(resE) == "table" then
+				evSnap = resE
+			end
+		end
+
+		local sp = buf.startPollen or { all = 0, converted = 0, convertedAtHive = 0, colors = {}, zones = {}, byTag = {} }
+		local pollenOut = {
+			all = math.max(0, endPollen.all - (sp.all or 0)),
+			converted = math.max(0, endPollen.converted - (sp.converted or 0)),
+			convertedAtHive = math.max(0, endPollen.convertedAtHive - (sp.convertedAtHive or 0)),
+			colors = Stats.diffNumericMaps(sp.colors, endPollen.colors),
+			zones = Stats.diffNumericMaps(sp.zones, endPollen.zones, 20),
+			byTag = Stats.diffNumericMaps(sp.byTag, endPollen.byTag, 60),
+		}
+
+		local scalarDeltas = Stats.diffNumericMaps(buf.startScalars, endScalars)
+		local triggerDeltas = Stats.diffNumericMaps(buf.startAbilities, endAbilities)
+
+		local bPeak = buf.balloonPeak or 0
+		if endBalloon and (endBalloon.pollenReached or 0) > bPeak then
+			bPeak = endBalloon.pollenReached
+		end
+
+		local qualityOut = {}
+		if type(buf.quality) == "table" then
+			for k, v in pairs(buf.quality) do
+				qualityOut[k] = v
+			end
+		end
+		qualityOut.collectorErrors = asArr(qualityOut.collectorErrors)
+		qualityOut.serverChanges = tonumber(buf.serverChanges) or 0
+		qualityOut.uptimeStart = buf.uptimeStart
+		qualityOut.uptimeEnd = readUptimeSec()
+
 		return {
-			version = "1.0",
+			version = Const.TELEMETRY_VERSION or "2.0",
 			windowStart = buf.windowStart,
 			windowEnd = now,
 			sessionStart = buf.sessionStart,
@@ -1951,6 +2883,11 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 					inv = G.Live.n.inv,
 				},
 				isBoosted = false,
+				hiveMeta = endHiveMeta,
+				buffRanges = buf.buffRanges,
+				balloonStartPollen = buf.startBalloon and buf.startBalloon.pollen or nil,
+				balloonEndPollen = endBalloon and endBalloon.pollen or nil,
+				balloonPeakPollen = bPeak > 0 and bPeak or nil,
 			},
 			series = {
 				honeyPerMin = asArr(hl),
@@ -1960,6 +2897,19 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 				fields = asArr(buf.fields),
 				buffs = buffsOut,
 				planters = asArr(World.planters()),
+				perf = asArr(buf.perf),
+				balloon = asArr(buf.balloon),
+				hiveChanges = asArr(buf.hiveChanges),
+				pollen = pollenOut,
+				abilities = {
+					collectibles = Stats.diffNumericMaps(buf.startCollectibles, endCollectibles, 80),
+					happenings = Stats.diffNumericMaps(buf.startHappenings, endHappenings),
+					scalars = scalarDeltas,
+					triggerDeltas = triggerDeltas,
+					passiveUses = evSnap.passiveUses,
+					tokenEfficiency = evSnap.tokenEfficiency,
+					popStar = evSnap.popStar,
+				},
 				statDeltas = {
 					bossKills = math.max(0, cc.bossKills - (sc.bossKills or 0)),
 					vicKills = math.max(0, cc.vicKills - (sc.vicKills or 0)),
@@ -1970,6 +2920,7 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 					disconnects = buf.disconnects or 0,
 				},
 			},
+			quality = qualityOut,
 		}
 	end
 
@@ -2401,7 +3352,8 @@ _G.BlueHiveSync._mods["network/sync"] = function()
 				end
 				ST.nextAt = nextT
 				if G.Buffer and (isTeleOnly or (doneAt - G.Buffer.windowStart) >= (G.Const.MIN_GRAPH_SEC or 2700)) then
-					T.resetBuf(true)
+					local endSnap = type(T.getLastEndSnap) == "function" and T.getLastEndSnap() or nil
+					T.resetBuf(true, endSnap)
 				end
 			else
 				if not ST.nextAt or ST.nextAt <= doneAt then
@@ -7079,6 +8031,8 @@ _G.BlueHiveSync._mods["init"] = function()
 	G.Require("readers/world")
 	G.Require("readers/buffs")
 	G.Require("readers/beequips")
+	G.Require("readers/perf")
+	G.Require("readers/events")
 	G.Require("readers/telemetry")
 
 	-- Network
@@ -7281,8 +8235,12 @@ _G.BlueHiveSync._mods["init"] = function()
 			G.Notify("Monitor Migrated", "Imported settings from BSS-Monitor/config.json.", "info")
 		end
 
+		if G.Readers and G.Readers.Events and type(G.Readers.Events.init) == "function" then
+			pcall(G.Readers.Events.init)
+		end
 		pcall(Tele.sampleBuff)
 		pcall(Tele.sampleHoney)
+		pcall(Tele.samplePerf)
 		if G.UI.UpdateLabels then
 			G.UI.UpdateLabels()
 		end
@@ -7320,6 +8278,7 @@ _G.BlueHiveSync._mods["init"] = function()
 
 		local nextBuff = os.clock() + Const.BUFF_SEC
 		local nextHoney = os.clock() + Const.HONEY_SEC
+		local nextPerf = os.clock() + (Const.PERF_SEC or 30)
 		local nextLag = os.clock() + 5
 		local nextHeartbeat = os.clock() + 60
 
@@ -7339,6 +8298,10 @@ _G.BlueHiveSync._mods["init"] = function()
 			if c >= nextHoney then
 				nextHoney = c + Const.HONEY_SEC
 				pcall(Tele.sampleHoney)
+			end
+			if c >= nextPerf then
+				nextPerf = c + (Const.PERF_SEC or 30)
+				pcall(Tele.samplePerf)
 			end
 			if c >= nextHeartbeat then
 				nextHeartbeat = c + 60

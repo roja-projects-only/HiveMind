@@ -125,6 +125,194 @@ function R.totals(st)
 	return o
 end
 
+function R.cloneNumericMap(tbl)
+	local out = {}
+	if type(tbl) == "table" then
+		for k, v in pairs(tbl) do
+			local n = tonumber(v)
+			if n and n == n then
+				out[tostring(k)] = n
+			end
+		end
+	end
+	return out
+end
+
+function R.diffNumericMaps(a, b, maxKeys)
+	local out = {}
+	if type(b) ~= "table" then
+		return out
+	end
+	local items = {}
+	for k, vb in pairs(b) do
+		local va = (type(a) == "table" and tonumber(a[k])) or 0
+		local d = vb - va
+		if d > 0 then
+			items[#items + 1] = { k = k, d = d }
+		end
+	end
+	if maxKeys and #items > maxKeys then
+		table.sort(items, function(x, y)
+			return x.d > y.d
+		end)
+		for i = 1, maxKeys do
+			out[items[i].k] = items[i].d
+		end
+	else
+		for i = 1, #items do
+			out[items[i].k] = items[i].d
+		end
+	end
+	return out
+end
+
+function R.balloon(st)
+	if type(st) ~= "table" or type(st.HiveBalloon) ~= "table" then
+		return nil
+	end
+	local hb = st.HiveBalloon
+	return {
+		pollen = tonumber(hb.Pollen) or 0,
+		pollenReached = tonumber(hb.PollenReached) or 0,
+		lastDecay = tonumber(hb.LastDecayUpdate) or 0,
+	}
+end
+
+function R.pollenSnap(st)
+	local out = {
+		all = 0,
+		converted = 0,
+		convertedAtHive = 0,
+		colors = {},
+		zones = {},
+		byTag = {},
+	}
+	if type(st) ~= "table" or type(st.Totals) ~= "table" or type(st.Totals.Pollen) ~= "table" then
+		return out
+	end
+	local p = st.Totals.Pollen
+	out.all = tonumber(p.All) or 0
+	out.converted = tonumber(p.Converted) or 0
+	out.convertedAtHive = tonumber(p.ConvertedAtHive) or 0
+	out.colors = R.cloneNumericMap(p.Colors)
+	out.zones = R.cloneNumericMap(p.Zones)
+	out.byTag = R.cloneNumericMap(p.ByTag)
+	return out
+end
+
+function R.collectiblesSnap(st)
+	if type(st) ~= "table" or type(st.Totals) ~= "table" then
+		return {}
+	end
+	return R.cloneNumericMap(st.Totals.Collectibles)
+end
+
+function R.happeningsSnap(st)
+	if type(st) ~= "table" or type(st.Totals) ~= "table" then
+		return {}
+	end
+	return R.cloneNumericMap(st.Totals.Happenings)
+end
+
+function R.farmingScalars(st)
+	local out = {
+		conversionLinks = 0,
+		starsCaught = 0,
+		coconutsCaught = 0,
+		coconutsSpawned = 0,
+		numHoneyToggles = 0,
+		flowersPollinated = 0,
+		honeyFromPetals = 0,
+		bloomsDefeated = 0,
+		farmedHoney = 0,
+	}
+	if type(st) ~= "table" or type(st.Totals) ~= "table" then
+		return out
+	end
+	local tot = st.Totals
+	out.conversionLinks = tonumber(tot["Conversion Links"]) or 0
+	out.starsCaught = tonumber(tot.StarsCaught) or 0
+	out.coconutsCaught = tonumber(tot.CoconutsCaught) or 0
+	out.coconutsSpawned = tonumber(tot.CoconutsSpawned) or 0
+	out.numHoneyToggles = tonumber(tot.NumHoneyToggles) or 0
+	out.flowersPollinated = tonumber(tot.FlowersPollinated) or 0
+	out.honeyFromPetals = tonumber(tot.HoneyFromPetals) or 0
+	out.farmedHoney = tonumber(tot.FarmedHoney) or 0
+	if type(tot.Blooms) == "table" and type(tot.Blooms.Defeated) == "table" then
+		out.bloomsDefeated = tonumber(tot.Blooms.Defeated.Any) or 0
+	end
+	return out
+end
+
+function R.abilitiesSnap(st)
+	local out = {}
+	if type(st) ~= "table" or type(st.Abilities) ~= "table" then
+		return out
+	end
+	for k, ab in pairs(st.Abilities) do
+		if type(ab) == "table" and type(ab.TriggerValues) == "table" then
+			out[tostring(k)] = tonumber(ab.TriggerValues[1]) or 0
+		end
+	end
+	return out
+end
+
+function R.hiveMeta(st)
+	if type(st) ~= "table" then
+		return nil
+	end
+	local beeCount = 0
+	local giftedCount = 0
+	local levelSum = 0
+	local hc = st.Honeycomb
+	if type(hc) == "table" then
+		for x = 1, 5 do
+			local col = hc["x" .. tostring(x)]
+			if type(col) == "table" then
+				for y = 1, 10 do
+					local c = col["y" .. tostring(y)]
+					if type(c) == "table" and c.Type then
+						beeCount = beeCount + 1
+						levelSum = levelSum + (tonumber(c.Lvl) or 0)
+						if type(c.Traits) == "table" then
+							for ti = 1, #c.Traits do
+								if c.Traits[ti] == "Gifted" then
+									giftedCount = giftedCount + 1
+									break
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	local combosCount = 0
+	if type(st.HiveCombos) == "table" and type(st.HiveCombos.Active) == "table" then
+		for _, v in pairs(st.HiveCombos.Active) do
+			if v then
+				combosCount = combosCount + 1
+			end
+		end
+	end
+	local hat = nil
+	if type(st.EquippedAccessories) == "table" and st.EquippedAccessories.Hat then
+		hat = tostring(st.EquippedAccessories.Hat)
+	end
+	local avgLvl = 0
+	if beeCount > 0 then
+		avgLvl = math.floor((levelSum / beeCount) * 100 + 0.5) / 100
+	end
+	return {
+		beeCount = beeCount,
+		giftedCount = giftedCount,
+		avgLevel = avgLvl,
+		collector = st.EquippedCollector and tostring(st.EquippedCollector) or nil,
+		hat = hat,
+		activeCombosCount = combosCount,
+	}
+end
+
 G.Readers = G.Readers or {}
 G.Readers.Stats = R
 return R

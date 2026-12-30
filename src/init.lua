@@ -11,6 +11,8 @@ G.Require("readers/stats")
 G.Require("readers/world")
 G.Require("readers/buffs")
 G.Require("readers/beequips")
+G.Require("readers/perf")
+G.Require("readers/events")
 G.Require("readers/telemetry")
 
 -- Network
@@ -213,8 +215,12 @@ Env.tSpawn(function()
 		G.Notify("Monitor Migrated", "Imported settings from BSS-Monitor/config.json.", "info")
 	end
 
+	if G.Readers and G.Readers.Events and type(G.Readers.Events.init) == "function" then
+		pcall(G.Readers.Events.init)
+	end
 	pcall(Tele.sampleBuff)
 	pcall(Tele.sampleHoney)
+	pcall(Tele.samplePerf)
 	if G.UI.UpdateLabels then
 		G.UI.UpdateLabels()
 	end
@@ -252,6 +258,7 @@ Env.tSpawn(function()
 
 	local nextBuff = os.clock() + Const.BUFF_SEC
 	local nextHoney = os.clock() + Const.HONEY_SEC
+	local nextPerf = os.clock() + (Const.PERF_SEC or 30)
 	local nextLag = os.clock() + 5
 	local nextHeartbeat = os.clock() + 60
 
@@ -271,6 +278,10 @@ Env.tSpawn(function()
 		if c >= nextHoney then
 			nextHoney = c + Const.HONEY_SEC
 			pcall(Tele.sampleHoney)
+		end
+		if c >= nextPerf then
+			nextPerf = c + (Const.PERF_SEC or 30)
+			pcall(Tele.samplePerf)
 		end
 		if c >= nextHeartbeat then
 			nextHeartbeat = c + 60
