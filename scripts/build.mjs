@@ -236,6 +236,17 @@ export function validateWebhookAssets() {
     slugs.add(m[1]);
   }
 
+  // Also verify StatMonitor Graph webhook icons hosted here on GitHub Raw CDN
+  for (const graphSlug of [
+    "brand-statmonitor",
+    "graph-hourly",
+    "graph-healthy",
+    "graph-warn",
+    "graph-test",
+  ]) {
+    slugs.add(graphSlug);
+  }
+
   for (const slug of slugs) {
     const pngPath = path.join(iconsDir, `${slug}.png`);
     if (!fs.existsSync(pngPath)) {
