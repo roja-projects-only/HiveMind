@@ -1,24 +1,47 @@
 -- tools/bss_diagnostic_v3_beequips.lua
--- Standalone 100% READ-ONLY Diagnostic v3 probe for Bee Swarm Simulator (Delta / Roblox Lua 5.1).
+-- Standalone 100% READ-ONLY Diagnostic v3.1 probe for Bee Swarm Simulator (Delta / Roblox Lua 5.1).
 -- NOT bundled into main.lua. Safe to execute directly in any Roblox executor.
 --
 -- Purpose:
---   Discover the exact read-only client module/method used to decode a Beequip File
---   ({ T, Q, S, UC, W, VF, IDs, IT }) into per-item:
---     - bee stats / modifiers
---     - hive bonuses (e.g., +2% Bubble Pollen, +3% Honey At Hive)
---     - granted abilities (e.g., Token Link on Bead Lizard, Blue Boost on Beret)
---     - exact in-game potential / star rating helper
+--   Test ReplicatedStorage.Beequips.BeequipFile.FromData(clone) and capture exact
+--   return shapes for:
+--     - inst:GenerateModifiers() (all return values)
+--     - inst:GetAbilitiesForBee(beeType)
+--     - inst:GetQuality()
+--     - inst:GetDisplayName(), inst:GetWaxHistory(), inst:GetTotalUpgradeCount()
+--     - Any newly attached fields on the cloned BeequipFile instance
+--
+-- Safety:
+--   - Works exclusively on deep-cloned plain tables; NEVER mutates ClientStatCache.
+--   - UserId is scrubbed to 0 in all serialized output IDs.
+--   - Zero gameplay remotes, hooks, or mutations.
 --
 -- Output: bss_diag_v3_beequips.json (via writefile)
--- Privacy: UserId is scrubbed to 0 in all serialized sample IDs.
--- Safety: Zero FireServer / InvokeServer / hooks / gameplay mutations.
 
 local RS = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 
 local getUpval = (debug and debug.getupvalue) or getupvalue
-local getUpvals = (debug and debug.getupvalues) or getupvalues
+
+local function deepClonePlain(val, seen)
+	local t = type(val)
+	if t ~= "table" then
+		return val
+	end
+	local s = seen or {}
+	if s[val] then
+		return nil
+	end
+	s[val] = true
+	local out = {}
+	for k, v in pairs(val) do
+		if type(v) ~= "function" then
+			out[k] = deepClonePlain(v, s)
+		end
+	end
+	s[val] = nil
+	return out
+end
 
 local function sanitize(val, depth, seen, maxDepth)
 	local t = (typeof and typeof(val)) or type(val)
@@ -40,15 +63,6 @@ local function sanitize(val, depth, seen, maxDepth)
 		end)
 		return "[Instance:" .. tostring(val.ClassName) .. "] " .. (ok and tostring(full) or tostring(val.Name))
 	end
-	if t == "Vector3" then
-		return { _type = "Vector3", x = val.X, y = val.Y, z = val.Z }
-	end
-	if t == "Vector2" then
-		return { _type = "Vector2", x = val.X, y = val.Y }
-	end
-	if t == "Color3" then
-		return { _type = "Color3", r = val.R, g = val.G, b = val.B }
-	end
 	if t == "EnumItem" then
 		return "[Enum] " .. tostring(val)
 	end
@@ -56,7 +70,7 @@ local function sanitize(val, depth, seen, maxDepth)
 		return "[" .. tostring(t) .. "] " .. tostring(val)
 	end
 
-	local limit = maxDepth or 6
+	local limit = maxDepth or 8
 	if depth >= limit then
 		return "[maxDepth:" .. tostring(limit) .. "]"
 	end
@@ -130,19 +144,6 @@ local function sortedKeys(tbl)
 	return keys
 end
 
-local function listFunctions(tbl)
-	local fns = {}
-	if type(tbl) == "table" then
-		for k, v in pairs(tbl) do
-			if type(v) == "function" then
-				fns[#fns + 1] = tostring(k)
-			end
-		end
-		table.sort(fns)
-	end
-	return fns
-end
-
 local function getChildPath(root, names)
 	local node = root
 	for i = 1, #names do
@@ -159,7 +160,7 @@ local function scrubSampleFile(fileTbl)
 	if type(fileTbl) ~= "table" then
 		return nil
 	end
-	local copy = sanitize(fileTbl, 0, {}, 5)
+	local copy = sanitize(fileTbl, 0, {}, 6)
 	if type(copy) == "table" and type(copy.IDs) == "table" then
 		copy.IDs[1] = 0
 	end
@@ -196,91 +197,166 @@ local function readClientStatCache()
 	return nil, "ClientStatCache table unavailable"
 end
 
-local function extractUpvalSummary(fn, maxIdx)
-	local out = {}
-	if type(fn) ~= "function" then
+print("[BSS Diag v3.1] Reading ClientStatCache...")
+local stats, statsErr = readClientStatCache()
+
+-- Require ReplicatedStorage.Beequips & BeequipFile
+local bqRootInst = getChildPath(RS, { "Beequips" })
+local bqRootOk, bqRootMod = false, nil
+if bqRootInst and bqRootInst:IsA("ModuleScript") then
+	bqRootOk, bqRootMod = pcall(require, bqRootInst)
+end
+
+local bfInst = getChildPath(RS, { "Beequips", "BeequipFile" })
+local bfOk, BF = false, nil
+if bfInst and bfInst:IsA("ModuleScript") then
+	bfOk, BF = pcall(require, bfInst)
+end
+
+if not bfOk or type(BF) ~= "table" then
+	warn("[BSS Diag v3.1] Failed to require BeequipFile: " .. tostring(BF))
+end
+
+local function probeFile(rawFile, meta)
+	local clone = deepClonePlain(rawFile)
+	local origKeys = {}
+	if type(clone) == "table" then
+		for k in pairs(clone) do
+			origKeys[tostring(k)] = true
+		end
+	end
+
+	local out = {
+		label = meta.label,
+		location = meta.location,
+		slot = meta.slot,
+		caseIndex = meta.caseIndex,
+		storageIndex = meta.storageIndex,
+		beeType = meta.beeType,
+		beeMods = sanitize(meta.beeMods, 0, {}, 5),
+		rawFile = scrubSampleFile(rawFile),
+	}
+
+	if not bfOk or type(BF) ~= "table" then
+		out.error = "BeequipFile unavailable"
 		return out
 	end
-	if type(getUpvals) == "function" then
-		local ok, ups = pcall(getUpvals, fn)
-		if ok and type(ups) == "table" then
-			for k, v in pairs(ups) do
-				local vt = type(v)
-				if vt == "table" then
-					local ks = sortedKeys(v)
-					out["u" .. tostring(k)] = {
-						type = "table",
-						keyCount = #ks,
-						sampleKeys = {},
-					}
-					local limit = #ks
-					if limit > 25 then
-						limit = 25
-					end
-					for i = 1, limit do
-						out["u" .. tostring(k)].sampleKeys[i] = ks[i]
-					end
-				elseif vt ~= "function" and vt ~= "nil" then
-					out["u" .. tostring(k)] = sanitize(v, 0, {}, 2)
-				else
-					out["u" .. tostring(k)] = "[" .. vt .. "]"
-				end
-			end
+
+	local inst = nil
+	local fromErr = nil
+	local okDot, resDot = pcall(BF.FromData, clone)
+	if okDot and type(resDot) == "table" then
+		inst = resDot
+		out.fromDataCall = "dot"
+	else
+		fromErr = tostring(resDot)
+		local okCol, resCol = pcall(BF.FromData, BF, clone)
+		if okCol and type(resCol) == "table" then
+			inst = resCol
+			out.fromDataCall = "colon"
+		else
+			out.fromDataError = fromErr .. " | " .. tostring(resCol)
 			return out
 		end
 	end
-	if type(getUpval) == "function" then
-		local limit = maxIdx or 10
-		for i = 1, limit do
-			local ok, a, b = pcall(getUpval, fn, i)
-			if not ok then
-				break
+
+	-- Call GenerateModifiers() and preserve ALL return values
+	if type(inst.GenerateModifiers) == "function" then
+		local gm = { pcall(inst.GenerateModifiers, inst) }
+		local gmOk = gm[1]
+		local returns = {}
+		local returnCount = #gm - 1
+		if gmOk then
+			for i = 2, #gm do
+				returns[i - 1] = sanitize(gm[i], 0, {}, 8)
 			end
-			local val = nil
-			local key = "u" .. tostring(i)
-			if b ~= nil then
-				key = tostring(a)
-				val = b
-			elseif a ~= nil then
-				val = a
+		end
+		out.generateModifiers = {
+			ok = gmOk,
+			returnCount = returnCount,
+			error = (not gmOk) and tostring(gm[2]) or nil,
+			returns = returns,
+		}
+	end
+
+	-- Capture extra fields added onto inst after FromData / GenerateModifiers
+	local addedFields = {}
+	for k, v in pairs(inst) do
+		local ks = tostring(k)
+		if not origKeys[ks] and type(v) ~= "function" then
+			addedFields[ks] = sanitize(v, 0, {}, 6)
+		end
+	end
+	out.addedFields = addedFields
+
+	-- Call GetAbilitiesForBee with the wearing bee (or "Basic" for storage/case)
+	local targetBee = meta.beeType or "Basic"
+	if type(inst.GetAbilitiesForBee) == "function" then
+		local ab = { pcall(inst.GetAbilitiesForBee, inst, targetBee) }
+		local abReturns = {}
+		if ab[1] then
+			for i = 2, #ab do
+				abReturns[i - 1] = sanitize(ab[i], 0, {}, 6)
 			end
-			if type(val) == "table" then
-				local ks = sortedKeys(val)
-				out[key] = { type = "table", keyCount = #ks }
-			elseif val ~= nil then
-				out[key] = sanitize(val, 0, {}, 2)
+		end
+		out.getAbilitiesForBee = {
+			ok = ab[1],
+			beeType = targetBee,
+			returnCount = #ab - 1,
+			error = (not ab[1]) and tostring(ab[2]) or nil,
+			returns = abReturns,
+		}
+	end
+
+	-- Scalar/metadata getters
+	local scalarGetters = { "GetQuality", "GetDisplayName", "GetWaxUseCount", "GetTotalUpgradeCount", "GetWaxHistory" }
+	local scalars = {}
+	for i = 1, #scalarGetters do
+		local gn = scalarGetters[i]
+		if type(inst[gn]) == "function" then
+			local okG, valG = pcall(inst[gn], inst)
+			if okG then
+				scalars[gn] = sanitize(valG, 0, {}, 5)
+			else
+				scalars[gn] = "[err] " .. tostring(valG)
 			end
 		end
 	end
+	out.getters = scalars
+
+	-- Also capture GetIDString with UserId scrubbed
+	if type(inst.GetIDString) == "function" then
+		local okId, idStr = pcall(inst.GetIDString, inst)
+		if okId and type(idStr) == "string" then
+			out.idSuffix = string.gsub(idStr, "^%d+:", "0:")
+		end
+	end
+
 	return out
 end
 
--- =========================================================================
--- 1. Collect sample player Beequip File tables (read-only; NEVER mutated)
--- =========================================================================
-print("[BSS Diag v3] Reading ClientStatCache for Beequip attribution & samples...")
-local stats, statsErr = readClientStatCache()
-
-local equippedSamples = {}
-local storageSamples = {}
-local priorityNames = {
+local PRIORITY = {
 	["Bead Lizard"] = true,
-	["Beret"] = true,
+	["Reindeer Antlers"] = true,
+	["Snowglobe"] = true,
 	["Elf Cap"] = true,
 	["Pinecone"] = true,
 	["Snow Tiara"] = true,
 	["Beesmas Tree Hat"] = true,
-	["Reindeer Antlers"] = true,
 	["Candy Ring"] = true,
+	["Beret"] = true,
+	["Pink Shades"] = true,
+	["Bubble Light"] = true,
 }
 
-local function collectSamples()
-	if type(stats) ~= "table" then
-		return
-	end
+local equippedOut = {}
+local caseUnassignedOut = {}
+local storageOut = {}
+
+if type(stats) == "table" then
+	-- 1. ALL equipped beequips from Honeycomb
 	local hc = stats.Honeycomb
 	if type(hc) == "table" then
-		local fallback = {}
 		for x = 1, 5 do
 			local col = hc["x" .. tostring(x)]
 			if type(col) == "table" then
@@ -289,102 +365,96 @@ local function collectSamples()
 					if type(cell) == "table" and type(cell.Equips) == "table" then
 						for _, eq in pairs(cell.Equips) do
 							if type(eq) == "table" and eq.T then
-								local entry = {
+								equippedOut[#equippedOut + 1] = probeFile(eq, {
 									label = tostring(eq.T) .. "@x" .. tostring(x) .. "y" .. tostring(y),
-									slot = { x = x, y = y, bee = tostring(cell.Type or "") },
-									file = eq,
+									location = "assigned",
+									slot = { x = x, y = y },
+									beeType = cell.Type and tostring(cell.Type) or nil,
 									beeMods = cell.BeequipMods,
-								}
-								if priorityNames[tostring(eq.T)] and #equippedSamples < 6 then
-									equippedSamples[#equippedSamples + 1] = entry
-								elseif #fallback < 6 then
-									fallback[#fallback + 1] = entry
-								end
+								})
 							end
 						end
 					end
 				end
 			end
 		end
-		for i = 1, #fallback do
-			if #equippedSamples >= 6 then
-				break
-			end
-			equippedSamples[#equippedSamples + 1] = fallback[i]
-		end
 	end
 
 	local bq = stats.Beequips
-	if type(bq) == "table" and type(bq.Storage) == "table" then
-		local fallback = {}
-		for idx, item in pairs(bq.Storage) do
-			if type(item) == "table" and item.T then
-				local entry = {
-					label = tostring(item.T) .. "@storage" .. tostring(idx),
-					storageIndex = idx,
-					file = item,
-				}
-				if priorityNames[tostring(item.T)] and #storageSamples < 4 then
-					storageSamples[#storageSamples + 1] = entry
-				elseif #fallback < 4 then
-					fallback[#fallback + 1] = entry
+	if type(bq) == "table" then
+		-- 2. ALL unassigned Case beequips
+		if type(bq.Case) == "table" then
+			for idx, entry in pairs(bq.Case) do
+				if type(entry) == "table" and entry.BX == nil and entry.BY == nil then
+					local fileTbl = (type(entry.File) == "table") and entry.File or (entry.T and entry or nil)
+					if type(fileTbl) == "table" and fileTbl.T then
+						caseUnassignedOut[#caseUnassignedOut + 1] = probeFile(fileTbl, {
+							label = tostring(fileTbl.T) .. "@case" .. tostring(idx),
+							location = "case_unassigned",
+							caseIndex = idx,
+							beeType = nil,
+							beeMods = nil,
+						})
+					end
 				end
 			end
 		end
-		for i = 1, #fallback do
-			if #storageSamples >= 4 then
-				break
+
+		-- 3. Up to 10 Storage beequips (prioritizing key types)
+		if type(bq.Storage) == "table" then
+			local prioList = {}
+			local otherList = {}
+			for idx, item in pairs(bq.Storage) do
+				if type(item) == "table" and item.T then
+					local rec = { idx = idx, item = item }
+					if PRIORITY[tostring(item.T)] then
+						prioList[#prioList + 1] = rec
+					else
+						otherList[#otherList + 1] = rec
+					end
+				end
 			end
-			storageSamples[#storageSamples + 1] = fallback[i]
+			for i = 1, #prioList do
+				if #storageOut >= 10 then
+					break
+				end
+				local r = prioList[i]
+				storageOut[#storageOut + 1] = probeFile(r.item, {
+					label = tostring(r.item.T) .. "@storage" .. tostring(r.idx),
+					location = "storage",
+					storageIndex = r.idx,
+					beeType = nil,
+					beeMods = nil,
+				})
+			end
+			for i = 1, #otherList do
+				if #storageOut >= 10 then
+					break
+				end
+				local r = otherList[i]
+				storageOut[#storageOut + 1] = probeFile(r.item, {
+					label = tostring(r.item.T) .. "@storage" .. tostring(r.idx),
+					location = "storage",
+					storageIndex = r.idx,
+					beeType = nil,
+					beeMods = nil,
+				})
+			end
 		end
 	end
 end
 
-collectSamples()
-
--- Inspect ClientStatCache.Abilities, ModifierCaches, and Src == "Beequip" Modifiers
-local abilitiesDump = { present = false }
-local modCachesDump = { present = false }
-local beequipModifierEntries = {}
-
-if type(stats) == "table" then
-	if stats.Abilities ~= nil then
-		abilitiesDump = {
-			present = true,
-			valueType = type(stats.Abilities),
-			keys = (type(stats.Abilities) == "table") and sortedKeys(stats.Abilities) or {},
-			preview = sanitize(stats.Abilities, 0, {}, 4),
-		}
-	end
-	if stats.ModifierCaches ~= nil then
-		local mcPreview = {}
-		if type(stats.ModifierCaches) == "table" then
-			for k, v in pairs(stats.ModifierCaches) do
-				local kl = string.lower(tostring(k))
-				if string.find(kl, "beequip", 1, true) or string.find(kl, "equip", 1, true) or string.find(kl, "ability", 1, true) then
-					mcPreview[tostring(k)] = sanitize(v, 0, {}, 4)
-				end
-			end
-		end
-		modCachesDump = {
-			present = true,
-			valueType = type(stats.ModifierCaches),
-			keys = (type(stats.ModifierCaches) == "table") and sortedKeys(stats.ModifierCaches) or {},
-			matchingEntries = mcPreview,
-		}
-	end
-
+-- Concise ClientStatCache summary
+local bqModEntries = {}
+if type(stats) == "table" and type(stats.Modifiers) == "table" then
 	local seen = {}
-	local function walkModifiers(node, path)
-		if type(node) ~= "table" or seen[node] then
-			return
-		end
-		if #beequipModifierEntries >= 120 then
+	local function walkMods(node, path)
+		if type(node) ~= "table" or seen[node] or #bqModEntries >= 60 then
 			return
 		end
 		seen[node] = true
 		if node.Src == "Beequip" then
-			beequipModifierEntries[#beequipModifierEntries + 1] = {
+			bqModEntries[#bqModEntries + 1] = {
 				path = path,
 				fields = sanitize(node, 0, {}, 4),
 			}
@@ -393,282 +463,39 @@ if type(stats) == "table" then
 		for k, v in pairs(node) do
 			if type(v) == "table" then
 				local nextPath = path == "" and tostring(k) or (path .. "." .. tostring(k))
-				walkModifiers(v, nextPath)
+				walkMods(v, nextPath)
 			end
 		end
 	end
-	if type(stats.Modifiers) == "table" then
-		walkModifiers(stats.Modifiers, "")
-	end
-end
-
--- =========================================================================
--- 2. Scan all ReplicatedStorage Beequip / Wax / Ability ModuleScripts
--- =========================================================================
-print("[BSS Diag v3] Scanning ReplicatedStorage Beequip & Wax modules...")
-
-local PROBE_METHODS = {
-	"new",
-	"FromFile",
-	"ReadFile",
-	"Load",
-	"Decode",
-	"GetStats",
-	"GetModifiers",
-	"GetBeeMods",
-	"GetHiveBonuses",
-	"GetAbilities",
-	"GetGrantedAbilities",
-	"GetPotential",
-	"GetStars",
-	"GetDescription",
-	"Build",
-	"Resolve",
-	"GetInfo",
-	"GetDisplayInfo",
-	"Evaluate",
-}
-
-local INSTANCE_GETTERS = {
-	"GetStats",
-	"GetModifiers",
-	"GetHiveBonuses",
-	"GetAbilities",
-	"GetPotential",
-	"GetStars",
-	"GetDescription",
-	"GetBeeStats",
-	"GetData",
-}
-
-local function shouldIncludeModule(fullLower)
-	if string.find(fullLower, "model", 1, true) then
-		return false
-	end
-	if string.find(fullLower, "particle", 1, true) then
-		return false
-	end
-	if string.find(fullLower, "sound", 1, true) then
-		return false
-	end
-	if string.find(fullLower, "beequip", 1, true) then
-		return true
-	end
-	if string.find(fullLower, "wax", 1, true) then
-		return true
-	end
-	return false
-end
-
-local function inspectReturnedObject(obj)
-	if type(obj) ~= "table" then
-		return { valueType = type(obj), value = sanitize(obj, 0, {}, 4) }
-	end
-	local res = {
-		valueType = "table",
-		keys = sortedKeys(obj),
-		functions = listFunctions(obj),
-		data = sanitize(obj, 0, {}, 5),
-		getterOutputs = {},
-	}
-	for i = 1, #INSTANCE_GETTERS do
-		local gName = INSTANCE_GETTERS[i]
-		local gFn = obj[gName]
-		if type(gFn) == "function" then
-			local ok1, r1 = pcall(gFn, obj)
-			if ok1 and r1 ~= nil then
-				res.getterOutputs[gName] = sanitize(r1, 0, {}, 5)
-			else
-				local ok2, r2 = pcall(gFn)
-				if ok2 and r2 ~= nil then
-					res.getterOutputs[gName] = sanitize(r2, 0, {}, 5)
-				end
-			end
-		end
-	end
-	return res
-end
-
-local moduleResults = {}
-local probeResults = {}
-local discoveredPaths = {}
-
-local eqSample = equippedSamples[1] and equippedSamples[1].file or nil
-local stSample = storageSamples[1] and storageSamples[1].file or nil
-
--- Require parent ReplicatedStorage.Beequips first (some child modules expect parent initialized)
-local bqRoot = getChildPath(RS, { "Beequips" })
-local bqRootOk, bqRootMod = false, nil
-if bqRoot and bqRoot:IsA("ModuleScript") then
-	bqRootOk, bqRootMod = pcall(require, bqRoot)
-end
-
-local descendants = RS:GetDescendants()
-for i = 1, #descendants do
-	local inst = descendants[i]
-	if inst:IsA("ModuleScript") then
-		local okF, full = pcall(function()
-			return inst:GetFullName()
-		end)
-		if okF and type(full) == "string" then
-			local lower = string.lower(full)
-			if shouldIncludeModule(lower) then
-				discoveredPaths[#discoveredPaths + 1] = full
-				local isHeavyDef = string.find(lower, "beequiptypedefs", 1, true) ~= nil
-				local okReq, mod = pcall(require, inst)
-				if not okReq then
-					moduleResults[full] = {
-						ok = false,
-						error = tostring(mod),
-					}
-				elseif type(mod) == "table" then
-					local fns = listFunctions(mod)
-					local upMap = {}
-					if not isHeavyDef then
-						for fi = 1, #fns do
-							local fnName = fns[fi]
-							local ups = extractUpvalSummary(mod[fnName], 8)
-							local hasAny = false
-							for _ in pairs(ups) do
-								hasAny = true
-								break
-							end
-							if hasAny then
-								upMap[fnName] = ups
-							end
-						end
-					end
-					moduleResults[full] = {
-						ok = true,
-						keys = sortedKeys(mod),
-						functions = fns,
-						upvalueSummaries = upMap,
-					}
-
-					-- Safely probe candidate read-only decoders on sample File tables
-					if not isHeavyDef and (eqSample or stSample) then
-						local modProbes = {}
-						for mi = 1, #PROBE_METHODS do
-							local mName = PROBE_METHODS[mi]
-							local fn = mod[mName]
-							if type(fn) == "function" then
-								local entry = {}
-								if eqSample then
-									local ok1, r1 = pcall(fn, eqSample)
-									if ok1 and r1 ~= nil then
-										entry.equippedCallDot = inspectReturnedObject(r1)
-									else
-										entry.equippedCallDotErr = tostring(r1)
-										local ok2, r2 = pcall(fn, mod, eqSample)
-										if ok2 and r2 ~= nil then
-											entry.equippedCallColon = inspectReturnedObject(r2)
-										else
-											entry.equippedCallColonErr = tostring(r2)
-										end
-									end
-								end
-								if stSample then
-									local ok1, r1 = pcall(fn, stSample)
-									if ok1 and r1 ~= nil then
-										entry.storageCallDot = inspectReturnedObject(r1)
-									else
-										local ok2, r2 = pcall(fn, mod, stSample)
-										if ok2 and r2 ~= nil then
-											entry.storageCallColon = inspectReturnedObject(r2)
-										end
-									end
-								end
-								modProbes[mName] = entry
-							end
-						end
-						local hasProbe = false
-						for _ in pairs(modProbes) do
-							hasProbe = true
-							break
-						end
-						if hasProbe then
-							probeResults[full] = modProbes
-						end
-					end
-				else
-					moduleResults[full] = {
-						ok = true,
-						valueType = type(mod),
-						data = sanitize(mod, 0, {}, 4),
-					}
-				end
-			end
-		end
-	end
-end
-
-table.sort(discoveredPaths)
-
--- Dedicated check on ReplicatedStorage.Beequips.Beequip specifically
-local beequipClassInfo = { found = false }
-local bqClassInst = getChildPath(RS, { "Beequips", "Beequip" })
-if bqClassInst and bqClassInst:IsA("ModuleScript") then
-	local okC, resC = pcall(require, bqClassInst)
-	beequipClassInfo = {
-		found = true,
-		requireOk = okC,
-		error = (not okC) and tostring(resC) or nil,
-		keys = (okC and type(resC) == "table") and sortedKeys(resC) or {},
-		functions = (okC and type(resC) == "table") and listFunctions(resC) or {},
-		parentRequireOk = bqRootOk,
-		parentKeys = (bqRootOk and type(bqRootMod) == "table") and sortedKeys(bqRootMod) or {},
-	}
-end
-
-local scrubbedEquipped = {}
-for i = 1, #equippedSamples do
-	local s = equippedSamples[i]
-	scrubbedEquipped[i] = {
-		label = s.label,
-		slot = s.slot,
-		file = scrubSampleFile(s.file),
-		beeMods = sanitize(s.beeMods, 0, {}, 4),
-	}
-end
-
-local scrubbedStorage = {}
-for i = 1, #storageSamples do
-	local s = storageSamples[i]
-	scrubbedStorage[i] = {
-		label = s.label,
-		storageIndex = s.storageIndex,
-		file = scrubSampleFile(s.file),
-	}
+	walkMods(stats.Modifiers, "")
 end
 
 local dump = {
-	diagnosticVersion = "3.0",
+	diagnosticVersion = "3.1",
 	capturedAt = os.time(),
 	capturedAtUtc = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 	statsError = statsErr,
-	hasGetUpvalues = type(getUpvals) == "function",
-	hasGetUpvalue = type(getUpval) == "function",
-	clientStatCache = {
-		abilities = abilitiesDump,
-		modifierCaches = modCachesDump,
-		beequipModifierEntries = beequipModifierEntries,
+	beequipRootRequireOk = bqRootOk,
+	beequipFileRequireOk = bfOk,
+	beequipFileKeys = (bfOk and type(BF) == "table") and sortedKeys(BF) or {},
+	counts = {
+		equipped = #equippedOut,
+		caseUnassigned = #caseUnassignedOut,
+		storage = #storageOut,
+		beequipModifierEntries = #bqModEntries,
 	},
-	sampleCounts = {
-		equipped = #scrubbedEquipped,
-		storage = #scrubbedStorage,
+	equipped = equippedOut,
+	caseUnassigned = caseUnassignedOut,
+	storage = storageOut,
+	clientStatCacheSummary = {
+		hasAbilities = (type(stats) == "table" and stats.Abilities ~= nil) or false,
+		modifierCacheKeys = (type(stats) == "table" and type(stats.ModifierCaches) == "table") and sortedKeys(stats.ModifierCaches) or {},
+		beequipModifierEntries = bqModEntries,
 	},
-	samples = {
-		equipped = scrubbedEquipped,
-		storage = scrubbedStorage,
-	},
-	beequipClassCheck = beequipClassInfo,
-	discoveredModules = discoveredPaths,
-	modules = moduleResults,
-	decoderProbes = probeResults,
 }
 
 if type(writefile) ~= "function" then
-	warn("[BSS Diag v3] Executor lacks writefile(); cannot save bss_diag_v3_beequips.json")
+	warn("[BSS Diag v3.1] Executor lacks writefile(); cannot save bss_diag_v3_beequips.json")
 	return
 end
 
@@ -676,21 +503,20 @@ local okEnc, json = pcall(function()
 	return HttpService:JSONEncode(dump)
 end)
 if not okEnc or type(json) ~= "string" then
-	warn("[BSS Diag v3] JSONEncode failed: " .. tostring(json))
+	warn("[BSS Diag v3.1] JSONEncode failed: " .. tostring(json))
 	return
 end
 
 local okW, errW = pcall(writefile, "bss_diag_v3_beequips.json", json)
 if not okW then
-	warn("[BSS Diag v3] writefile failed: " .. tostring(errW))
+	warn("[BSS Diag v3.1] writefile failed: " .. tostring(errW))
 	return
 end
 
 print(string.format(
-	"[BSS Diag v3] Wrote bss_diag_v3_beequips.json (%d bytes, %d modules scanned, %d equipped + %d storage samples).",
+	"[BSS Diag v3.1] Wrote bss_diag_v3_beequips.json (%d bytes: %d equipped, %d case, %d storage). Share this file to finalize Stage 4B!",
 	#json,
-	#discoveredPaths,
-	#scrubbedEquipped,
-	#scrubbedStorage
+	#equippedOut,
+	#caseUnassignedOut,
+	#storageOut
 ))
-print("[BSS Diag v3] Share bss_diag_v3_beequips.json to wire live per-item Hive Bonuses & Granted Abilities into HiveMind!")
