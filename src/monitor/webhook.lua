@@ -276,6 +276,47 @@ function Webhook.SendBanNotification(playerName, hiveData, checkResult, useBan, 
 	return Webhook.Send(embed)
 end
 
+function Webhook.SendLowestStatsKickNotification(playerName, hiveData, checkResult)
+	local m = G.Config.monitor
+	local fields = {}
+	if hiveData then
+		fields[#fields + 1] = {
+			name = fieldTitle("Avg Level", "hive"),
+			value = string.format("`%.1f`", hiveData.avgLevel or 0),
+			inline = true,
+		}
+		fields[#fields + 1] = {
+			name = "Bees",
+			value = string.format("`%d`", hiveData.totalBees or 0),
+			inline = true,
+		}
+		fields[#fields + 1] = {
+			name = "Gifted",
+			value = string.format("`%d`", hiveData.giftedCount or 0),
+			inline = true,
+		}
+	end
+	if checkResult then
+		local pct = (checkResult.percentAtLevel or 0) * 100
+		fields[#fields + 1] = {
+			name = fieldTitle("Requirement Check", "req"),
+			value = string.format("`%.0f%%` at LVL %d+", pct, m.minimumLevel or 17),
+			inline = false,
+		}
+	end
+
+	local embed = {
+		author = makeAuthor("KICKED · LOWEST STATS", "mon-kick"),
+		title = tostring(playerName),
+		color = Webhook.COLORS.AMBER,
+		description = "Removed via **Kick Lowest Stats** (no rejoin ban recorded).",
+	}
+	if #fields > 0 then
+		embed.fields = U.arr(fields)
+	end
+	return Webhook.Send(embed)
+end
+
 function Webhook.SendMobileBanNotification(playerName, hiveData, checkResult, forceBan)
 	local m = G.Config.monitor
 	local useBan = (forceBan == true) or (not m.useKick)

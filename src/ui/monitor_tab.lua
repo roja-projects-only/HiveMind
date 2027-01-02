@@ -88,6 +88,64 @@ function MonitorTab.build(win)
 		end
 	end, C.Red)
 
+	local lowestBtn
+	local lowestArmed = false
+	local lowestToken = 0
+	local lowestTarget = nil
+	lowestBtn = fCtrl:Button("Kick Lowest Stats", function()
+		if not lowestArmed then
+			local pick, _, skipped = Engine.GetLowestStatsPlayer(true)
+			if not pick then
+				if G.Notify then
+					local msg = skipped > 0
+						and string.format("No scanned non-whitelisted players (%d unscanned).", skipped)
+						or "No eligible non-whitelisted players."
+					G.Notify("Kick Lowest Stats", msg, "warn")
+				end
+				return
+			end
+			lowestArmed = true
+			lowestTarget = pick.playerName
+			lowestToken = lowestToken + 1
+			local myToken = lowestToken
+			lowestBtn.SetText(string.format("Confirm: %s (%.1f)", pick.playerName, pick.avgLevel))
+			lowestBtn.SetColor(C.Gold, Color3.fromRGB(16, 20, 28))
+			if G.Notify then
+				G.Notify(
+					"Confirm Lowest Stats Kick",
+					string.format(
+						"Tap again within 5s to /kick %s (Avg %.1f · %.0f%% · %d bees).",
+						pick.playerName,
+						pick.avgLevel,
+						pick.percentAtLevel * 100,
+						pick.totalBees
+					),
+					"warn"
+				)
+			end
+			Env.tDelay(5, function()
+				if lowestArmed and lowestToken == myToken then
+					lowestArmed = false
+					lowestTarget = nil
+					lowestBtn.SetText("Kick Lowest Stats")
+					lowestBtn.SetColor(C.ObjL, Color3.new(1, 1, 1))
+				end
+			end)
+			return
+		end
+
+		local confirmed = lowestTarget
+		lowestArmed = false
+		lowestTarget = nil
+		lowestToken = lowestToken + 1
+		lowestBtn.SetText("Kick Lowest Stats")
+		lowestBtn.SetColor(C.ObjL, Color3.new(1, 1, 1))
+		local ok, msg = Engine.KickLowestStats(confirmed)
+		if G.Notify then
+			G.Notify("Kick Lowest Stats", msg, ok and "warn" or "err")
+		end
+	end, C.ObjL)
+
 	local fLag = UI.monTab.Folder("Server Health & Reset (—)", true, true)
 	local lagLbl = fLag:Label("Ping: — · PhysFPS: — · Up: —", C.Mut)
 	local autoLbl = fLag:Label("Auto-Reset: Lag OFF · Uptime OFF", C.Mut)

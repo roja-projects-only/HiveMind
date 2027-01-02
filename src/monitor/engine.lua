@@ -75,7 +75,10 @@ local function shouldEscalate(playerName)
 		return false
 	end
 	local hist = State.KickHistory[playerName]
-	return hist ~= nil and hist.count >= 1
+	if not hist or hist.count < 1 then
+		return false
+	end
+	return hist.reasonType == "requirements" or hist.reasonType == "manual"
 end
 
 function State.Log(actionType, msg)
@@ -107,15 +110,15 @@ function Engine.ScanOnly()
 	return State.LastScanResults
 end
 
-function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeout, manualOverride, forceBan)
+function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeout, manualOverride, forceBan, forceKick)
 	maxRetries = maxRetries or 3
 	timeout = timeout or 8
 
 	local m = mcfg()
 	local chat = Chat()
 	local hook = Webhook()
-	local useBan = (forceBan == true) or (not m.useKick)
-	local isEsc = (forceBan == true)
+	local useBan = (forceKick ~= true) and ((forceBan == true) or (not m.useKick))
+	local isEsc = (forceKick ~= true) and (forceBan == true)
 	local actionName = useBan and "ban" or "kick"
 	local cmdType = useBan and "Ban" or "Kick"
 
@@ -142,6 +145,7 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 	local reasonType = (prevBan and prevBan.reasonType) or "requirements"
 	local hiveRef = prevBan and prevBan.hiveData or State.LastScanResults[playerName]
 	local checkRef = prevBan and prevBan.checkResult or nil
+	local skipHistory = (reasonType == "lowest_stats")
 
 	State.PendingBans[playerName] = {
 		startTime = os.clock(),
@@ -153,7 +157,7 @@ function Engine.ExecuteBanWithVerification(playerName, reason, maxRetries, timeo
 		reasonType = reasonType,
 		hiveData = hiveRef,
 		checkResult = checkRef,
-		historyRecorded = prevBan and prevBan.historyRecorded == true or false,
+		historyRecorded = skipHistory or (prevBan and prevBan.historyRecorded == true) or false,
 	}
 
 	for attempt = 1, maxRetries do
@@ -428,6 +432,177 @@ function Engine.ManualBan(playerName)
 		notifyUI()
 		return true, "DRY RUN"
 	end
+end
+
+function Engine.GetLowestStatsPlayer(refreshScan)
+	local scan = Scanner()
+	if not scan then
+		return nil, 0, 0
+	end
+	if refreshScan ~= false then
+		State.LastScanResults = scan.ScanAllHives()
+	end
+
+	local candidates = {}
+	local skippedUnscanned = 0
+	local list = Players:GetPlayers()
+	for i = 1, #list do
+		local p = list[i]
+		if p ~= LP then
+			local pName = p.Name
+			if not G.IsWhitelisted(pName) and not State.PendingBans[pName] then
+				local hiveData = State.LastScanResults[pName]
+				if hiveData and (hiveData.totalBees or 0) > 0 then
+					local checkResult = scan.CheckRequirements(hiveData)
+					candidates[#candidates + 1] = {
+						playerName = pName,
+						hiveData = hiveData,
+						checkResult = checkResult,
+						avgLevel = tonumber(hiveData.avgLevel) or 0,
+						percentAtLevel = tonumber(checkResult.percentAtLevel) or 0,
+						giftedCount = tonumber(hiveData.giftedCount) or 0,
+						totalBees = tonumber(hiveData.totalBees) or 0,
+					}
+				else
+					skippedUnscanned = skippedUnscanned + 1
+				end
+			end
+		end
+	end
+
+	if #candidates == 0 then
+		return nil, 0, skippedUnscanned
+	end
+
+	table.sort(candidates, function(a, b)
+		if math.abs(a.avgLevel - b.avgLevel) > 0.0001 then
+			return a.avgLevel < b.avgLevel
+		end
+		if math.abs(a.percentAtLevel - b.percentAtLevel) > 0.0001 then
+			return a.percentAtLevel < b.percentAtLevel
+		end
+		if a.giftedCount ~= b.giftedCount then
+			return a.giftedCount < b.giftedCount
+		end
+		if a.totalBees ~= b.totalBees then
+			return a.totalBees < b.totalBees
+		end
+		return string.lower(a.playerName) < string.lower(b.playerName)
+	end)
+
+	return candidates[1], #candidates, skippedUnscanned
+end
+
+function Engine.KickLowestStats(targetOverride)
+	local scan = Scanner()
+	if not scan then
+		return false, "Scanner unavailable"
+	end
+
+	local pick = nil
+	local skipped = 0
+	if type(targetOverride) == "string" and U.trim(targetOverride) ~= "" then
+		local tName = U.trim(targetOverride)
+		if string.lower(tName) == string.lower(LP.Name) then
+			return false, "Cannot target yourself"
+		end
+		if G.IsWhitelisted(tName) then
+			return false, tName .. " is whitelisted"
+		end
+		if not State.IsPlayerInServer(tName) then
+			return false, tName .. " already left"
+		end
+		State.LastScanResults = scan.ScanAllHives()
+		local hd = State.LastScanResults[tName]
+		if hd then
+			local cr = scan.CheckRequirements(hd)
+			pick = {
+				playerName = tName,
+				hiveData = hd,
+				checkResult = cr,
+				avgLevel = tonumber(hd.avgLevel) or 0,
+				percentAtLevel = tonumber(cr.percentAtLevel) or 0,
+				giftedCount = tonumber(hd.giftedCount) or 0,
+				totalBees = tonumber(hd.totalBees) or 0,
+			}
+		else
+			return false, "No hive data for " .. tName
+		end
+	else
+		pick, _, skipped = Engine.GetLowestStatsPlayer(true)
+	end
+
+	if not pick then
+		if skipped > 0 then
+			return false, string.format("No scanned non-whitelisted players (%d unscanned)", skipped)
+		end
+		return false, "No eligible non-whitelisted players"
+	end
+
+	local target = pick.playerName
+	local m = mcfg()
+	local reason = string.format(
+		"Lowest hive stats (Avg %.1f · %.0f%% · %d bees)",
+		pick.avgLevel,
+		pick.percentAtLevel * 100,
+		pick.totalBees
+	)
+	log("Ban", "Kick lowest stats initiated: " .. target .. " — " .. reason)
+
+	if m.dryRun then
+		log("Ban", "[DRY RUN] Would send: /kick " .. target .. " (" .. reason .. ")")
+		State.BannedPlayers[target] = {
+			time = os.time(),
+			reason = reason,
+			dryRun = true,
+			action = "kick",
+			escalated = false,
+			reasonType = "lowest_stats",
+			hiveData = pick.hiveData,
+			checkResult = pick.checkResult,
+			historyRecorded = true,
+		}
+		notifyUI()
+		return true, string.format("[DRY RUN] Would kick %s (Avg %.1f)", target, pick.avgLevel)
+	end
+
+	State.BannedPlayers[target] = {
+		time = os.time(),
+		reason = reason,
+		pending = true,
+		verified = false,
+		action = "kick",
+		escalated = false,
+		reasonType = "lowest_stats",
+		hiveData = pick.hiveData,
+		checkResult = pick.checkResult,
+		historyRecorded = true,
+	}
+	notifyUI()
+
+	local hiveRef = pick.hiveData
+	local checkRef = pick.checkResult
+	Env.tSpawn(function()
+		local success, verifyResult = Engine.ExecuteBanWithVerification(target, reason, 3, 10, true, false, true)
+		if success then
+			log("BanVerified", "Lowest-stats kick succeeded: " .. target .. " - " .. verifyResult)
+			local bp = State.BannedPlayers[target]
+			if bp then
+				bp.pending = nil
+				bp.verified = true
+				bp.historyRecorded = true
+			end
+			local hook = Webhook()
+			if hook and G.IsMonitorWebhookConfigured() and type(hook.SendLowestStatsKickNotification) == "function" then
+				hook.SendLowestStatsKickNotification(target, hiveRef, checkRef)
+			end
+		else
+			log("BanFailed", "Lowest-stats kick failed: " .. target .. " - " .. verifyResult)
+		end
+		notifyUI()
+	end)
+
+	return true, string.format("Kicking %s (Avg %.1f)...", target, pick.avgLevel)
 end
 
 function Engine.RunCycle()

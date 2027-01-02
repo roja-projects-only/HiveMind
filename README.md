@@ -40,6 +40,8 @@ _G.BSSMonitor.toggle()                -- Toggle Monitor on/off
 _G.BSSMonitor.scan()                  -- Run scan cycle (or preview scan when paused)
 _G.BSSMonitor.status()                -- Get status table
 _G.BSSMonitor.ban("username")         -- Manual kick/ban
+_G.BSSMonitor.getLowestStats()        -- Preview lowest-stat non-whitelisted player
+_G.BSSMonitor.kickLowest()            -- /kick lowest-stat player (no rejoin ban)
 _G.BSSMonitor.whitelist("username")   -- Add to whitelist (persisted)
 _G.BSSMonitor.unwhitelist("username") -- Remove from whitelist (persisted)
 _G.BSSMonitor.testChat()              -- Send test chat message

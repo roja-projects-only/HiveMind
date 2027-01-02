@@ -122,6 +122,12 @@ _G.BSSMonitor = {
 	ban = function(name)
 		return MonEngine.ManualBan(name)
 	end,
+	getLowestStats = function()
+		return MonEngine.GetLowestStatsPlayer(true)
+	end,
+	kickLowest = function()
+		return MonEngine.KickLowestStats()
+	end,
 	whitelist = function(name)
 		local ok = G.AddToWhitelist(name)
 		if G.UI.UpdateMonitor then
