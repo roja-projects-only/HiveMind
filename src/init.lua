@@ -25,6 +25,8 @@ local MonChat = G.Require("monitor/chat")
 local MonWebhook = G.Require("monitor/webhook")
 local MonEngine = G.Require("monitor/engine")
 local MonLag = G.Require("monitor/lag")
+local MonAntiLag = G.Require("monitor/antilag")
+local MonRejoin = G.Require("monitor/rejoin")
 
 -- UI
 G.Require("ui/theme")
@@ -36,6 +38,10 @@ local ConfigTab = G.Require("ui/config_tab")
 local LogsTab = G.Require("ui/logs_tab")
 
 MonEngine.Init()
+MonRejoin.Init()
+if G.Config.monitor.safeAntiLag == true then
+	pcall(MonAntiLag.Apply, true)
+end
 
 local winObj = Win.create()
 Tabs.build(winObj, MonitorTab.build, WebhooksTab.build, ConfigTab.build, LogsTab.build)
@@ -82,6 +88,19 @@ _G.BSSMonitor = {
 	MonitorState = G.Monitor.State,
 	Logger = MonLogger,
 	Lag = MonLag,
+	AntiLag = MonAntiLag,
+	Rejoin = MonRejoin,
+	joinPrivateServer = function()
+		return MonRejoin.JoinPrivateServer()
+	end,
+	rejoin = function()
+		return MonRejoin.RejoinNow()
+	end,
+	setAntiLag = function(enabled)
+		G.Config.monitor.safeAntiLag = (enabled == true)
+		G.SaveConfig()
+		return MonAntiLag.Apply(enabled == true)
+	end,
 	start = function()
 		return MonEngine.Start()
 	end,
@@ -227,9 +246,12 @@ Env.tSpawn(function()
 
 	Env.tWait(1)
 	if ST.alive then
-		if cfg.monitor.autoStart == true then
+		if ST.rejoinedFromHiveMind == true then
+			pcall(MonRejoin.HandlePostRejoinBoot)
+		end
+		if cfg.monitor.autoStart == true and not G.Monitor.State.IsRunning then
 			pcall(MonEngine.Start)
-		else
+		elseif not G.Monitor.State.IsRunning then
 			pcall(MonEngine.ScanOnly)
 		end
 	end
@@ -291,6 +313,7 @@ Env.tSpawn(function()
 		if c >= nextLag then
 			nextLag = c + 5
 			pcall(MonLag.Tick)
+			pcall(MonRejoin.TickWatchdog)
 			lagTicked = true
 		end
 		if cfg.autoEnabled and not ST.sending and os.time() >= ST.nextAt then

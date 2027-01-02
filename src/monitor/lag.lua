@@ -319,6 +319,10 @@ function Lag.ResetServer(forceAutoLeave, reasonText)
 		log("Info", string.format("Server reset sweep finished (%d other player(s) remaining)", remaining))
 
 		if autoLeave and G.State.alive then
+			local armRejoin = (m.autoRejoin == true) and (m.autoRejoinAfterReset == true) and G.Monitor and G.Monitor.Rejoin
+			if armRejoin and type(G.Monitor.Rejoin.MarkResetDisconnect) == "function" then
+				pcall(G.Monitor.Rejoin.MarkResetDisconnect)
+			end
 			if hook and G.IsMonitorWebhookConfigured() then
 				pcall(function()
 					hook.SendServerResetCompleteNotification(remaining, true)

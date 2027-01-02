@@ -46,6 +46,20 @@ local function defaultMonitor()
 		vipServerId = "",
 		autoLeaveOnReset = true,
 		announceResetInChat = true,
+		autoRejoin = false,
+		autoRejoinPublicFallback = false,
+		privateServerLink = "",
+		autoRejoinQueueLoader = true,
+		autoRejoinSkipSameAccount = true,
+		autoRejoinAfterReset = true,
+		autoRejoinResetDelaySec = 15,
+		autoRejoinNotifyWebhook = true,
+		autoResumeMonitor = true,
+		altFollowReset = true,
+		altFollowResetDelaySec = 20,
+		freezeWatchdogEnabled = false,
+		freezeWatchdogSec = 90,
+		safeAntiLag = false,
 	}
 end
 
@@ -276,6 +290,76 @@ function G.ApplyMonitorTable(tbl)
 	if has and type(v) == "boolean" then
 		m.announceResetInChat = v
 	end
+
+	v, has = pick(tbl, "autoRejoin", "AUTO_REJOIN")
+	if has and type(v) == "boolean" then
+		m.autoRejoin = v
+	end
+
+	v, has = pick(tbl, "autoRejoinPublicFallback", "AUTO_REJOIN_PUBLIC_FALLBACK")
+	if has and type(v) == "boolean" then
+		m.autoRejoinPublicFallback = v
+	end
+
+	v, has = pick(tbl, "privateServerLink", "PRIVATE_SERVER_LINK")
+	if has and type(v) == "string" then
+		m.privateServerLink = U.trim(v)
+	end
+
+	v, has = pick(tbl, "autoRejoinQueueLoader", "AUTO_REJOIN_QUEUE_LOADER")
+	if has and type(v) == "boolean" then
+		m.autoRejoinQueueLoader = v
+	end
+
+	v, has = pick(tbl, "autoRejoinSkipSameAccount", "AUTO_REJOIN_SKIP_SAME_ACCOUNT")
+	if has and type(v) == "boolean" then
+		m.autoRejoinSkipSameAccount = v
+	end
+
+	v, has = pick(tbl, "autoRejoinAfterReset", "AUTO_REJOIN_AFTER_RESET")
+	if has and type(v) == "boolean" then
+		m.autoRejoinAfterReset = v
+	end
+
+	v, has = pick(tbl, "autoRejoinResetDelaySec", "AUTO_REJOIN_RESET_DELAY_SEC")
+	if has then
+		m.autoRejoinResetDelaySec = clampInt(v, 5, 60, m.autoRejoinResetDelaySec)
+	end
+
+	v, has = pick(tbl, "autoRejoinNotifyWebhook", "AUTO_REJOIN_NOTIFY_WEBHOOK")
+	if has and type(v) == "boolean" then
+		m.autoRejoinNotifyWebhook = v
+	end
+
+	v, has = pick(tbl, "autoResumeMonitor", "AUTO_RESUME_MONITOR")
+	if has and type(v) == "boolean" then
+		m.autoResumeMonitor = v
+	end
+
+	v, has = pick(tbl, "altFollowReset", "ALT_FOLLOW_RESET")
+	if has and type(v) == "boolean" then
+		m.altFollowReset = v
+	end
+
+	v, has = pick(tbl, "altFollowResetDelaySec", "ALT_FOLLOW_RESET_DELAY_SEC")
+	if has then
+		m.altFollowResetDelaySec = clampInt(v, 5, 90, m.altFollowResetDelaySec)
+	end
+
+	v, has = pick(tbl, "freezeWatchdogEnabled", "FREEZE_WATCHDOG_ENABLED")
+	if has and type(v) == "boolean" then
+		m.freezeWatchdogEnabled = v
+	end
+
+	v, has = pick(tbl, "freezeWatchdogSec", "FREEZE_WATCHDOG_SEC")
+	if has then
+		m.freezeWatchdogSec = clampInt(v, 30, 300, m.freezeWatchdogSec)
+	end
+
+	v, has = pick(tbl, "safeAntiLag", "SAFE_ANTI_LAG")
+	if has and type(v) == "boolean" then
+		m.safeAntiLag = v
+	end
 end
 
 -- Precedence:
@@ -379,6 +463,20 @@ function G.SaveConfig()
 			vipServerId = U.trim(m.vipServerId or ""),
 			autoLeaveOnReset = m.autoLeaveOnReset == true,
 			announceResetInChat = m.announceResetInChat == true,
+			autoRejoin = m.autoRejoin == true,
+			autoRejoinPublicFallback = m.autoRejoinPublicFallback == true,
+			privateServerLink = U.trim(m.privateServerLink or ""),
+			autoRejoinQueueLoader = m.autoRejoinQueueLoader == true,
+			autoRejoinSkipSameAccount = m.autoRejoinSkipSameAccount == true,
+			autoRejoinAfterReset = m.autoRejoinAfterReset == true,
+			autoRejoinResetDelaySec = m.autoRejoinResetDelaySec,
+			autoRejoinNotifyWebhook = m.autoRejoinNotifyWebhook == true,
+			autoResumeMonitor = m.autoResumeMonitor == true,
+			altFollowReset = m.altFollowReset == true,
+			altFollowResetDelaySec = m.altFollowResetDelaySec,
+			freezeWatchdogEnabled = m.freezeWatchdogEnabled == true,
+			freezeWatchdogSec = m.freezeWatchdogSec,
+			safeAntiLag = m.safeAntiLag == true,
 		},
 	})
 end
@@ -393,6 +491,7 @@ function G.SaveRuntimeState()
 	if not ST then
 		return false
 	end
+	local monActive = (G.Monitor and G.Monitor.State and G.Monitor.State.IsRunning == true) or (ST.wasMonitorRunning == true)
 	return U.writeJson(G.Const.STATE_FILE, {
 		anchorAt = tonumber(ST.anchorAt) or os.time(),
 		nextAt = tonumber(ST.nextAt) or (os.time() + G.Const.SYNC_SEC),
@@ -402,6 +501,9 @@ function G.SaveRuntimeState()
 		lastSnapSig = type(ST.lastSnapSig) == "string" and ST.lastSnapSig or "",
 		failStreak = tonumber(ST.failStreak) or 0,
 		lastJobId = tostring(game.JobId or ""),
+		wasMonitorRunning = monActive,
+		rejoinStartedAt = tonumber(ST.rejoinStartedAt) or 0,
+		rejoinTarget = type(ST.rejoinTarget) == "string" and ST.rejoinTarget or "",
 	})
 end
 
@@ -433,6 +535,14 @@ local function loadRuntimeState()
 		local curJob = tostring(game.JobId or "")
 		if prevJob ~= "" and curJob ~= "" and prevJob ~= curJob then
 			ST.rejoinedServer = true
+		end
+		local rjAt = tonumber(savedSt.rejoinStartedAt) or 0
+		if rjAt > 0 and (now - rjAt) >= -30 and (now - rjAt) <= 600 then
+			ST.rejoinedFromHiveMind = true
+			ST.rejoinDowntimeSec = math.max(1, now - rjAt)
+			ST.wasMonitorRunning = (savedSt.wasMonitorRunning == true)
+			ST.rejoinTarget = type(savedSt.rejoinTarget) == "string" and savedSt.rejoinTarget or ""
+			ST.rejoinStartedAt = 0
 		end
 	else
 		ST.resumedSession = false

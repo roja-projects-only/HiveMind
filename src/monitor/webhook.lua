@@ -653,5 +653,77 @@ function Webhook.SendServerResetCompleteNotification(remainingCount, autoLeave)
 	return Webhook.Send(embed)
 end
 
+function Webhook.SendDisconnectNotification(errText, errCode, willRejoin, fieldName, blessing)
+	local codeNum = tonumber(errCode) or 0
+	local isRejoin = (willRejoin == true)
+	local authorLabel = isRejoin and "DISCONNECTED · REJOINING" or "DISCONNECTED"
+	local authorIcon = isRejoin and "mon-reset" or "mon-alert"
+	local color = isRejoin and Webhook.COLORS.AMBER or Webhook.COLORS.RED
+	local uid = U.trim(G.Config.monitor.discordUserId)
+	local mention = (not isRejoin and uid ~= "") and ("<@" .. uid .. "> ") or nil
+
+	local fields = {
+		{
+			name = "Error",
+			value = "`" .. tostring(errText or "Disconnected"):sub(1, 180) .. "`",
+			inline = false,
+		},
+		{
+			name = "Code",
+			value = codeNum > 0 and string.format("`%d`", codeNum) or "`—`",
+			inline = true,
+		},
+		{
+			name = "Field",
+			value = "`" .. tostring(fieldName or "Unknown") .. "`",
+			inline = true,
+		},
+		{
+			name = "Blessing",
+			value = string.format("`x%d`", tonumber(blessing) or 0),
+			inline = true,
+		},
+	}
+
+	local embed = {
+		author = makeAuthor(authorLabel, authorIcon),
+		title = (LP and LP.Name) or "Host",
+		color = color,
+		description = isRejoin
+			and "Connection lost. HiveMind is attempting to rejoin automatically."
+			or "Connection lost. Auto-rejoin is paused or disabled.",
+		fields = U.arr(fields),
+	}
+	return Webhook.Send(embed, mention)
+end
+
+function Webhook.SendRejoinSuccessNotification(downtimeSec, isPrivate, playerCount, maxPlayers)
+	local targetLbl = isPrivate and "Private (VIP)" or "Public / Same"
+	local embed = {
+		author = makeAuthor("REJOIN COMPLETE", "mon-pass"),
+		title = (LP and LP.Name) or "Host",
+		color = Webhook.COLORS.GREEN,
+		description = emoji("check") .. "Back in Bee Swarm Simulator with HiveMind active.",
+		fields = U.arr({
+			{
+				name = "Server Type",
+				value = "`" .. targetLbl .. "`",
+				inline = true,
+			},
+			{
+				name = fieldTitle("Downtime", "uptime"),
+				value = "`" .. formatPlaytime(tonumber(downtimeSec) or 0) .. "`",
+				inline = true,
+			},
+			{
+				name = fieldTitle("Players", "players"),
+				value = string.format("`%d / %d`", playerCount or 0, maxPlayers or 6),
+				inline = true,
+			},
+		}),
+	}
+	return Webhook.Send(embed)
+end
+
 G.Monitor.Webhook = Webhook
 return Webhook

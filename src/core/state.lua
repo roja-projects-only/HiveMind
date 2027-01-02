@@ -9,6 +9,8 @@ local UIS = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
 local TextService = game:GetService("TextService")
 local CoreGui = game:GetService("CoreGui")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
 
 local LP = Players.LocalPlayer
 local UID = tostring(LP.UserId)
@@ -73,6 +75,8 @@ G.Services = {
 	GuiService = GuiService,
 	TextService = TextService,
 	CoreGui = CoreGui,
+	RunService = RunService,
+	Lighting = Lighting,
 }
 
 G.Env = {
@@ -93,9 +97,10 @@ G.Account = {
 }
 
 G.Const = {
-	VERSION = "2.3.0",
+	VERSION = "2.4.0",
 	TELEMETRY_VERSION = "2.0",
 	DEFAULT_URL = "https://private-bss.vercel.app/api/ingest",
+	LOADER_URL = "https://raw.githubusercontent.com/roja-projects-only/HiveMind/main/main.lua",
 	ICON_BASE_URL = "https://raw.githubusercontent.com/roja-projects-only/HiveMind/main/assets/icons",
 	ICON_VERSION = "1",
 	CFG_FILE = "bss_sync_config.json",
@@ -126,6 +131,11 @@ G.State = {
 	failStreak = 0,
 	resumedSession = false,
 	rejoinedServer = false,
+	rejoinStartedAt = 0,
+	rejoinTarget = "",
+	wasMonitorRunning = false,
+	rejoinedFromHiveMind = false,
+	rejoinDowntimeSec = 0,
 	cleaned = false,
 }
 

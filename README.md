@@ -11,7 +11,8 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/roja-projects-only/Hi
 - Always loads the latest built `main.lua` directly from GitHub Raw CDN (no paste limits, zero Vercel deploy usage).
 - **Read-Only Sync & Telemetry:** The account sync and StatMonitor pipeline never calls `FireServer`, `InvokeServer`, equips, teleports, item commands, or function hooks.
 - **Opt-In VIP Server Monitor:** Integrated natively in the **Monitor** tab (formerly standalone `BSS-Monitor`). Starts **PAUSED** by default (`autoStart = false`); when explicitly started in a private server you own, it checks player hive level requirements, runs `/kick` or `/ban` chat commands via `VirtualInputManager`, automatically escalates rejoining kicked players to `/ban` (`Ban on Rejoin`, on by default), supports mobile webhook fallback with `@mention` + tap-to-copy commands, and sends moderation embeds to its own dedicated Discord webhook URL.
-- **No Secrets Stored Here:** Your `Ingest URL`, `X-BSS-Key`, StatMonitor webhook, Monitor webhook, Discord User ID, and whitelist stay strictly on your device inside `bss_sync_config.json`.
+- **Opt-In Auto-Rejoin & Private Server Link (v2.4.0):** Adapted from `atlasbss` for universal Delta / Lua 5.1 (`autoRejoin = false` by default, `Public Server Fallback` OFF by default for VIP hosts). Supports `?privateServerLinkCode=`, `?linkCode=`, or raw numeric codes, embedded post-teleport error watcher (`512–767`), Error 273 same-account guard, VIP Lag-Reset → cooldown → auto-rejoin handshake, Alt-Follow-Reset sync, soft-freeze watchdog, reversible Safe Mobile Anti-Lag, and Discord disconnect/rejoin embeds.
+- **No Secrets Stored Here:** Your `Ingest URL`, `X-BSS-Key`, StatMonitor webhook, Monitor webhook, Discord User ID, Private Server Link, and whitelist stay strictly on your device inside `bss_sync_config.json`.
 
 ## Setup
 
@@ -47,6 +48,9 @@ _G.BSSMonitor.lagStatus()             -- Get live ping, PhysFPS & uptime snapsho
 _G.BSSMonitor.testLagAlert()          -- Send 3 separate test lag pings to Discord
 _G.BSSMonitor.kickAll()               -- Kick everyone (stay in server)
 _G.BSSMonitor.resetServer()           -- Kick everyone and leave to reset VIP server
+_G.BSSMonitor.joinPrivateServer()     -- Join configured private server link
+_G.BSSMonitor.rejoin()                -- Rejoin VIP link (or current server)
+_G.BSSMonitor.setAntiLag(true)        -- Toggle reversible Safe Mobile Anti-Lag preset
 _G.BSSMonitor.getLogs(20)             -- Read recent Monitor logs
 _G.BSSMonitor.cleanup()               -- Full teardown
 ```

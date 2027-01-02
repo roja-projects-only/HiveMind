@@ -25,6 +25,8 @@ export const MODULE_ORDER = [
   "monitor/webhook",
   "monitor/engine",
   "monitor/lag",
+  "monitor/antilag",
+  "monitor/rejoin",
   "ui/theme",
   "ui/notify",
   "ui/window",
@@ -36,7 +38,26 @@ export const MODULE_ORDER = [
   "init",
 ];
 
-export function validateLuaBundle(src) {
+const TELEPORT_ALLOWED_MODULES = new Set([
+  "monitor/rejoin",
+  "monitor/rejoin_watcher.lua",
+]);
+
+function toLuaDoubleQuotedString(str) {
+  return (
+    '"' +
+    str
+      .replace(/\\/g, "\\\\")
+      .replace(/"/g, '\\"')
+      .replace(/\r/g, "\\r")
+      .replace(/\n/g, "\\n")
+      .replace(/\0/g, "\\0") +
+    '"'
+  );
+}
+
+export function validateLuaBundle(src, opts = {}) {
+  const allowTeleport = opts.allowTeleport === true;
   const errors = [];
   let codeOnly = "";
   let i = 0;
@@ -135,15 +156,22 @@ export function validateLuaBundle(src) {
     errors.push("Unsafe FindFirstChild/WaitForChild(select(...)) detected — capture single value first!");
   }
 
-  // Read-only safety check
-  const forbiddenCalls = /ItemPackageEvent|PlayerActivesCommand|:Equip\(|TeleportService|FireServer|InvokeServer/;
-  const hit = src.match(forbiddenCalls);
+  // Read-only safety check: gameplay remotes forbidden EVERYWHERE;
+  // TeleportService/ExperienceService permitted only in opt-in monitor/rejoin modules.
+  const forbiddenRemotes = /ItemPackageEvent|PlayerActivesCommand|:Equip\(|FireServer|InvokeServer/;
+  const hit = src.match(forbiddenRemotes);
   if (hit) {
     errors.push(`Forbidden state-changing API detected: ${hit[0]}`);
   }
+  if (!allowTeleport) {
+    const tpHit = src.match(/TeleportService|ExperienceService/);
+    if (tpHit) {
+      errors.push(`Forbidden teleport API outside monitor/rejoin: ${tpHit[0]}`);
+    }
+  }
 
   // Public-repo privacy leak check
-  const privateLeak = /3108464687|3397552493|a210w|a21_0w|discord\.com\/api\/webhooks\/|hm_[A-Za-z0-9_-]{20,}/i;
+  const privateLeak = /3108464687|3397552493|a210w|a21_0w|discord\.com\/api\/webhooks\/|hm_[A-Za-z0-9_-]{20,}|privateServerLinkCode=[A-Za-z0-9_-]{8,}/i;
   const leakHit = src.match(privateLeak);
   if (leakHit) {
     errors.push(`Private identifier/URL detected in public bundle: ${leakHit[0]}`);
@@ -309,12 +337,34 @@ export function buildLuaBundle({ writeOutputs = true } = {}) {
     ].join("\n")
   );
 
+  const watcherPath = path.join(SRC_DIR, "monitor", "rejoin_watcher.lua");
+  if (!fs.existsSync(watcherPath)) {
+    throw new Error(`Missing rejoin watcher script: ${watcherPath}`);
+  }
+  const watcherSrc = fs.readFileSync(watcherPath, "utf8").replace(/\r\n/g, "\n").trimEnd();
+  const watcherCheck = validateLuaBundle(watcherSrc, { allowTeleport: true });
+  if (!watcherCheck.ok) {
+    throw new Error(`Rejoin watcher validation failed:\n- ${watcherCheck.errors.join("\n- ")}`);
+  }
+  const watcherLuaLiteral = toLuaDoubleQuotedString(watcherSrc);
+
   for (const modName of MODULE_ORDER) {
     const filePath = path.join(SRC_DIR, `${modName}.lua`);
     if (!fs.existsSync(filePath)) {
       throw new Error(`Missing Lua module: ${filePath}`);
     }
-    const content = fs.readFileSync(filePath, "utf8").replace(/\r\n/g, "\n").trimEnd();
+    let content = fs.readFileSync(filePath, "utf8").replace(/\r\n/g, "\n").trimEnd();
+    const allowTp = TELEPORT_ALLOWED_MODULES.has(modName);
+    const modCheck = validateLuaBundle(content, { allowTeleport: allowTp });
+    if (!modCheck.ok) {
+      throw new Error(`Module ${modName}.lua validation failed:\n- ${modCheck.errors.join("\n- ")}`);
+    }
+    if (modName === "monitor/rejoin") {
+      if (!content.includes('"__REJOIN_WATCHER_SOURCE__"')) {
+        throw new Error('monitor/rejoin.lua is missing "__REJOIN_WATCHER_SOURCE__" placeholder.');
+      }
+      content = content.replace('"__REJOIN_WATCHER_SOURCE__"', () => watcherLuaLiteral);
+    }
     parts.push(
       [
         `-- >>> module: ${modName}.lua`,
@@ -332,7 +382,7 @@ export function buildLuaBundle({ writeOutputs = true } = {}) {
   parts.push('_G.BlueHiveSync.Require("init")\n');
   const bundle = parts.join("\n");
 
-  const check = validateLuaBundle(bundle);
+  const check = validateLuaBundle(bundle, { allowTeleport: true });
   if (!check.ok) {
     throw new Error(`Lua bundle validation failed:\n- ${check.errors.join("\n- ")}`);
   }

@@ -110,6 +110,7 @@ function T.newBuf(o12, ss, sl, seed)
 		balloon = {},
 		perf = {},
 		hiveChanges = {},
+		rejoinEvents = {},
 		lastHat = readHatName(st),
 		lastCollector = readCollectorName(st),
 		lastSigHash = "",
@@ -150,6 +151,7 @@ if G.State.resumedSession and restored and type(restored.windowStart) == "number
 		"perf",
 		"balloon",
 		"hiveChanges",
+		"rejoinEvents",
 		"buffRanges",
 	}
 	for i = 1, #listKeys do
@@ -192,6 +194,38 @@ else
 end
 
 function T.saveBuf()
+	saveBufNow()
+end
+
+function T.recordRejoinEvent(ev)
+	local buf = G.Buffer
+	if not buf or type(ev) ~= "table" then
+		return
+	end
+	if type(buf.rejoinEvents) ~= "table" then
+		buf.rejoinEvents = {}
+	end
+	if #buf.rejoinEvents >= 12 then
+		table.remove(buf.rejoinEvents, 1)
+	end
+	local now = os.time()
+	local wStart = tonumber(buf.windowStart) or now
+	local entry = {
+		ts = now,
+		sec = math.max(0, math.min(3600, now - wStart)),
+		kind = tostring(ev.kind or "disconnect"),
+		reason = tostring(ev.reason or ""):sub(1, 80),
+	}
+	if tonumber(ev.code) ~= nil then
+		entry.code = tonumber(ev.code)
+	end
+	if ev.target ~= nil and tostring(ev.target) ~= "" then
+		entry.target = tostring(ev.target):sub(1, 24)
+	end
+	if tonumber(ev.downtimeSec) ~= nil then
+		entry.downtimeSec = math.max(0, math.floor(tonumber(ev.downtimeSec) or 0))
+	end
+	buf.rejoinEvents[#buf.rejoinEvents + 1] = entry
 	saveBufNow()
 end
 
@@ -621,6 +655,7 @@ function T.buildTelemetry(isTest)
 			perf = asArr(buf.perf),
 			balloon = asArr(buf.balloon),
 			hiveChanges = asArr(buf.hiveChanges),
+			rejoinEvents = asArr(buf.rejoinEvents),
 			pollen = pollenOut,
 			abilities = {
 				collectibles = Stats.diffNumericMaps(buf.startCollectibles, endCollectibles, 80),

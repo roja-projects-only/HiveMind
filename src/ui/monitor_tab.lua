@@ -91,6 +91,7 @@ function MonitorTab.build(win)
 	local fLag = UI.monTab.Folder("Server Health & Reset (—)", true, true)
 	local lagLbl = fLag:Label("Ping: — · PhysFPS: — · Up: —", C.Mut)
 	local autoLbl = fLag:Label("Auto-Reset: Lag OFF · Uptime OFF", C.Mut)
+	local rejoinLbl = fLag:Label("Rejoin: OFF", C.Mut)
 
 	local function defaultResetLabel()
 		if mcfg.autoLeaveOnReset then
@@ -130,6 +131,15 @@ function MonitorTab.build(win)
 			G.Notify("Server Reset", msg, ok and "warn" or "err")
 		end
 	end, C.Red)
+
+	fLag:Button("Join Private Server", function()
+		local Rejoin = G.Monitor and G.Monitor.Rejoin
+		if Rejoin and type(Rejoin.JoinPrivateServer) == "function" then
+			Rejoin.JoinPrivateServer()
+		elseif G.Notify then
+			G.Notify("Private Server", "Rejoin module unavailable.", "err")
+		end
+	end, C.Sky)
 
 	UI.SyncMonitorLabels = function()
 		if manualBtn then
@@ -350,6 +360,15 @@ function MonitorTab.build(win)
 				local lagFlag = snap.autoResetOnLag and "ON" or "OFF"
 				local upFlag = (snap.maxUptimeResetHours and snap.maxUptimeResetHours > 0) and (tostring(snap.maxUptimeResetHours) .. "h") or "OFF"
 				autoLbl.Set(string.format("Auto-Reset: Lag %s · Uptime %s", lagFlag, upFlag), (snap.autoResetOnLag or (snap.maxUptimeResetHours and snap.maxUptimeResetHours > 0)) and C.Sky or C.Mut)
+			end
+
+			if G.Monitor and G.Monitor.Rejoin and type(G.Monitor.Rejoin.GetStatusLabel) == "function" then
+				local rTxt = G.Monitor.Rejoin.GetStatusLabel()
+				local rCol = mcfg.autoRejoin and C.Grn or C.Mut
+				if G.Monitor.Rejoin.IsRejoining then
+					rCol = C.Gold
+				end
+				rejoinLbl.Set(rTxt, rCol)
 			end
 		end)
 		updating = false

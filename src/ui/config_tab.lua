@@ -284,6 +284,99 @@ function ConfigTab.build(win)
 		mcfg.vipServerId = v
 		G.SaveConfig()
 	end, false)
+
+	local fRejoin = UI.cfgTab.Folder("Auto Rejoin & Private Server", true, false)
+	fRejoin:Switch("Auto Rejoin on Disconnect", mcfg.autoRejoin, function(v)
+		mcfg.autoRejoin = v
+		G.SaveConfig()
+		if UI.UpdateMonitor then
+			UI.UpdateMonitor()
+		end
+	end, "Automatically rejoins after disconnects using your private server link (or same server).")
+	fRejoin:Switch("Public Server Fallback", mcfg.autoRejoinPublicFallback, function(v)
+		mcfg.autoRejoinPublicFallback = v
+		G.SaveConfig()
+	end, "If OFF (recommended for VIP hosts), never joins a random public server.")
+
+	local vipLinkIn = fRejoin:TextBox("Private Server Link", mcfg.privateServerLink, function(v)
+		local Rejoin = G.Monitor and G.Monitor.Rejoin
+		if Rejoin and type(Rejoin.ValidateLink) == "function" then
+			local ok = Rejoin.ValidateLink(v, true)
+			if not ok then
+				return
+			end
+		end
+		mcfg.privateServerLink = U.trim(v)
+		G.SaveConfig()
+		if UI.UpdateMonitor then
+			UI.UpdateMonitor()
+		end
+	end, true)
+
+	fRejoin:Button("Join Private Server", function()
+		local Rejoin = G.Monitor and G.Monitor.Rejoin
+		if not Rejoin then
+			return
+		end
+		local curLink = U.trim(vipLinkIn.Get())
+		if curLink ~= "" then
+			local okVal = Rejoin.ValidateLink(curLink, true)
+			if not okVal then
+				return
+			end
+			mcfg.privateServerLink = curLink
+			G.SaveConfig()
+		end
+		Rejoin.JoinPrivateServer()
+	end, C.Sky)
+
+	fRejoin:Switch("Queue HiveMind on Teleport", mcfg.autoRejoinQueueLoader, function(v)
+		mcfg.autoRejoinQueueLoader = v
+		G.SaveConfig()
+	end, "Reloads HiveMind and the recovery watcher automatically after teleporting.")
+	fRejoin:Switch("Auto-Rejoin After Lag Reset", mcfg.autoRejoinAfterReset, function(v)
+		mcfg.autoRejoinAfterReset = v
+		G.SaveConfig()
+	end, "Waits after Kick All & Reset Server, then joins the fresh VIP instance.")
+	fRejoin:NumberInput("Reset Wait (s)", mcfg.autoRejoinResetDelaySec, 5, 60, false, function(n)
+		mcfg.autoRejoinResetDelaySec = n
+		G.SaveConfig()
+	end)
+	fRejoin:Switch("Alt Follow VIP Reset", mcfg.altFollowReset, function(v)
+		mcfg.altFollowReset = v
+		G.SaveConfig()
+	end, "Detects the host reset chat notice and rejoins behind Main after a delay.")
+	fRejoin:NumberInput("Alt Wait (s)", mcfg.altFollowResetDelaySec, 5, 90, false, function(n)
+		mcfg.altFollowResetDelaySec = n
+		G.SaveConfig()
+	end)
+	fRejoin:Switch("Pause on Err 273 (Same Acct)", mcfg.autoRejoinSkipSameAccount, function(v)
+		mcfg.autoRejoinSkipSameAccount = v
+		G.SaveConfig()
+	end, "Prevents kick loops when logging into the same account on another device.")
+	fRejoin:Switch("Resume Monitor After Rejoin", mcfg.autoResumeMonitor, function(v)
+		mcfg.autoResumeMonitor = v
+		G.SaveConfig()
+	end, "Restarts VIP Monitor automatically if it was active before rejoining.")
+	fRejoin:Switch("Discord Disconnect Alerts", mcfg.autoRejoinNotifyWebhook, function(v)
+		mcfg.autoRejoinNotifyWebhook = v
+		G.SaveConfig()
+	end, "Sends disconnect & rejoin summary embeds to your Monitor webhook.")
+	fRejoin:Switch("Soft-Freeze Watchdog", mcfg.freezeWatchdogEnabled, function(v)
+		mcfg.freezeWatchdogEnabled = v
+		G.SaveConfig()
+	end, "Triggers rejoin if server time freezes silently with no error popup.")
+	fRejoin:NumberInput("Freeze Timeout (s)", mcfg.freezeWatchdogSec, 30, 300, false, function(n)
+		mcfg.freezeWatchdogSec = n
+		G.SaveConfig()
+	end)
+	fRejoin:Switch("Safe Mobile Anti-Lag", mcfg.safeAntiLag, function(v)
+		mcfg.safeAntiLag = v
+		G.SaveConfig()
+		if G.Monitor and G.Monitor.AntiLag then
+			G.Monitor.AntiLag.Apply(v)
+		end
+	end, "Lowers graphics quality, disables shadows & water waves (reversible, zero hooks).")
 end
 
 G.UI.ConfigTab = ConfigTab

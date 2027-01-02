@@ -44,6 +44,8 @@ _G.BlueHiveSync._mods["core/state"] = function()
 	local GuiService = game:GetService("GuiService")
 	local TextService = game:GetService("TextService")
 	local CoreGui = game:GetService("CoreGui")
+	local RunService = game:GetService("RunService")
+	local Lighting = game:GetService("Lighting")
 
 	local LP = Players.LocalPlayer
 	local UID = tostring(LP.UserId)
@@ -108,6 +110,8 @@ _G.BlueHiveSync._mods["core/state"] = function()
 		GuiService = GuiService,
 		TextService = TextService,
 		CoreGui = CoreGui,
+		RunService = RunService,
+		Lighting = Lighting,
 	}
 
 	G.Env = {
@@ -128,9 +132,10 @@ _G.BlueHiveSync._mods["core/state"] = function()
 	}
 
 	G.Const = {
-		VERSION = "2.3.0",
+		VERSION = "2.4.0",
 		TELEMETRY_VERSION = "2.0",
 		DEFAULT_URL = "https://private-bss.vercel.app/api/ingest",
+		LOADER_URL = "https://raw.githubusercontent.com/roja-projects-only/HiveMind/main/main.lua",
 		ICON_BASE_URL = "https://raw.githubusercontent.com/roja-projects-only/HiveMind/main/assets/icons",
 		ICON_VERSION = "1",
 		CFG_FILE = "bss_sync_config.json",
@@ -161,6 +166,11 @@ _G.BlueHiveSync._mods["core/state"] = function()
 		failStreak = 0,
 		resumedSession = false,
 		rejoinedServer = false,
+		rejoinStartedAt = 0,
+		rejoinTarget = "",
+		wasMonitorRunning = false,
+		rejoinedFromHiveMind = false,
+		rejoinDowntimeSec = 0,
 		cleaned = false,
 	}
 
@@ -574,6 +584,20 @@ _G.BlueHiveSync._mods["core/config"] = function()
 			vipServerId = "",
 			autoLeaveOnReset = true,
 			announceResetInChat = true,
+			autoRejoin = false,
+			autoRejoinPublicFallback = false,
+			privateServerLink = "",
+			autoRejoinQueueLoader = true,
+			autoRejoinSkipSameAccount = true,
+			autoRejoinAfterReset = true,
+			autoRejoinResetDelaySec = 15,
+			autoRejoinNotifyWebhook = true,
+			autoResumeMonitor = true,
+			altFollowReset = true,
+			altFollowResetDelaySec = 20,
+			freezeWatchdogEnabled = false,
+			freezeWatchdogSec = 90,
+			safeAntiLag = false,
 		}
 	end
 
@@ -804,6 +828,76 @@ _G.BlueHiveSync._mods["core/config"] = function()
 		if has and type(v) == "boolean" then
 			m.announceResetInChat = v
 		end
+
+		v, has = pick(tbl, "autoRejoin", "AUTO_REJOIN")
+		if has and type(v) == "boolean" then
+			m.autoRejoin = v
+		end
+
+		v, has = pick(tbl, "autoRejoinPublicFallback", "AUTO_REJOIN_PUBLIC_FALLBACK")
+		if has and type(v) == "boolean" then
+			m.autoRejoinPublicFallback = v
+		end
+
+		v, has = pick(tbl, "privateServerLink", "PRIVATE_SERVER_LINK")
+		if has and type(v) == "string" then
+			m.privateServerLink = U.trim(v)
+		end
+
+		v, has = pick(tbl, "autoRejoinQueueLoader", "AUTO_REJOIN_QUEUE_LOADER")
+		if has and type(v) == "boolean" then
+			m.autoRejoinQueueLoader = v
+		end
+
+		v, has = pick(tbl, "autoRejoinSkipSameAccount", "AUTO_REJOIN_SKIP_SAME_ACCOUNT")
+		if has and type(v) == "boolean" then
+			m.autoRejoinSkipSameAccount = v
+		end
+
+		v, has = pick(tbl, "autoRejoinAfterReset", "AUTO_REJOIN_AFTER_RESET")
+		if has and type(v) == "boolean" then
+			m.autoRejoinAfterReset = v
+		end
+
+		v, has = pick(tbl, "autoRejoinResetDelaySec", "AUTO_REJOIN_RESET_DELAY_SEC")
+		if has then
+			m.autoRejoinResetDelaySec = clampInt(v, 5, 60, m.autoRejoinResetDelaySec)
+		end
+
+		v, has = pick(tbl, "autoRejoinNotifyWebhook", "AUTO_REJOIN_NOTIFY_WEBHOOK")
+		if has and type(v) == "boolean" then
+			m.autoRejoinNotifyWebhook = v
+		end
+
+		v, has = pick(tbl, "autoResumeMonitor", "AUTO_RESUME_MONITOR")
+		if has and type(v) == "boolean" then
+			m.autoResumeMonitor = v
+		end
+
+		v, has = pick(tbl, "altFollowReset", "ALT_FOLLOW_RESET")
+		if has and type(v) == "boolean" then
+			m.altFollowReset = v
+		end
+
+		v, has = pick(tbl, "altFollowResetDelaySec", "ALT_FOLLOW_RESET_DELAY_SEC")
+		if has then
+			m.altFollowResetDelaySec = clampInt(v, 5, 90, m.altFollowResetDelaySec)
+		end
+
+		v, has = pick(tbl, "freezeWatchdogEnabled", "FREEZE_WATCHDOG_ENABLED")
+		if has and type(v) == "boolean" then
+			m.freezeWatchdogEnabled = v
+		end
+
+		v, has = pick(tbl, "freezeWatchdogSec", "FREEZE_WATCHDOG_SEC")
+		if has then
+			m.freezeWatchdogSec = clampInt(v, 30, 300, m.freezeWatchdogSec)
+		end
+
+		v, has = pick(tbl, "safeAntiLag", "SAFE_ANTI_LAG")
+		if has and type(v) == "boolean" then
+			m.safeAntiLag = v
+		end
 	end
 
 	-- Precedence:
@@ -907,6 +1001,20 @@ _G.BlueHiveSync._mods["core/config"] = function()
 				vipServerId = U.trim(m.vipServerId or ""),
 				autoLeaveOnReset = m.autoLeaveOnReset == true,
 				announceResetInChat = m.announceResetInChat == true,
+				autoRejoin = m.autoRejoin == true,
+				autoRejoinPublicFallback = m.autoRejoinPublicFallback == true,
+				privateServerLink = U.trim(m.privateServerLink or ""),
+				autoRejoinQueueLoader = m.autoRejoinQueueLoader == true,
+				autoRejoinSkipSameAccount = m.autoRejoinSkipSameAccount == true,
+				autoRejoinAfterReset = m.autoRejoinAfterReset == true,
+				autoRejoinResetDelaySec = m.autoRejoinResetDelaySec,
+				autoRejoinNotifyWebhook = m.autoRejoinNotifyWebhook == true,
+				autoResumeMonitor = m.autoResumeMonitor == true,
+				altFollowReset = m.altFollowReset == true,
+				altFollowResetDelaySec = m.altFollowResetDelaySec,
+				freezeWatchdogEnabled = m.freezeWatchdogEnabled == true,
+				freezeWatchdogSec = m.freezeWatchdogSec,
+				safeAntiLag = m.safeAntiLag == true,
 			},
 		})
 	end
@@ -921,6 +1029,7 @@ _G.BlueHiveSync._mods["core/config"] = function()
 		if not ST then
 			return false
 		end
+		local monActive = (G.Monitor and G.Monitor.State and G.Monitor.State.IsRunning == true) or (ST.wasMonitorRunning == true)
 		return U.writeJson(G.Const.STATE_FILE, {
 			anchorAt = tonumber(ST.anchorAt) or os.time(),
 			nextAt = tonumber(ST.nextAt) or (os.time() + G.Const.SYNC_SEC),
@@ -930,6 +1039,9 @@ _G.BlueHiveSync._mods["core/config"] = function()
 			lastSnapSig = type(ST.lastSnapSig) == "string" and ST.lastSnapSig or "",
 			failStreak = tonumber(ST.failStreak) or 0,
 			lastJobId = tostring(game.JobId or ""),
+			wasMonitorRunning = monActive,
+			rejoinStartedAt = tonumber(ST.rejoinStartedAt) or 0,
+			rejoinTarget = type(ST.rejoinTarget) == "string" and ST.rejoinTarget or "",
 		})
 	end
 
@@ -961,6 +1073,14 @@ _G.BlueHiveSync._mods["core/config"] = function()
 			local curJob = tostring(game.JobId or "")
 			if prevJob ~= "" and curJob ~= "" and prevJob ~= curJob then
 				ST.rejoinedServer = true
+			end
+			local rjAt = tonumber(savedSt.rejoinStartedAt) or 0
+			if rjAt > 0 and (now - rjAt) >= -30 and (now - rjAt) <= 600 then
+				ST.rejoinedFromHiveMind = true
+				ST.rejoinDowntimeSec = math.max(1, now - rjAt)
+				ST.wasMonitorRunning = (savedSt.wasMonitorRunning == true)
+				ST.rejoinTarget = type(savedSt.rejoinTarget) == "string" and savedSt.rejoinTarget or ""
+				ST.rejoinStartedAt = 0
 			end
 		else
 			ST.resumedSession = false
@@ -2389,6 +2509,7 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 			balloon = {},
 			perf = {},
 			hiveChanges = {},
+			rejoinEvents = {},
 			lastHat = readHatName(st),
 			lastCollector = readCollectorName(st),
 			lastSigHash = "",
@@ -2429,6 +2550,7 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 			"perf",
 			"balloon",
 			"hiveChanges",
+			"rejoinEvents",
 			"buffRanges",
 		}
 		for i = 1, #listKeys do
@@ -2471,6 +2593,38 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 	end
 
 	function T.saveBuf()
+		saveBufNow()
+	end
+
+	function T.recordRejoinEvent(ev)
+		local buf = G.Buffer
+		if not buf or type(ev) ~= "table" then
+			return
+		end
+		if type(buf.rejoinEvents) ~= "table" then
+			buf.rejoinEvents = {}
+		end
+		if #buf.rejoinEvents >= 12 then
+			table.remove(buf.rejoinEvents, 1)
+		end
+		local now = os.time()
+		local wStart = tonumber(buf.windowStart) or now
+		local entry = {
+			ts = now,
+			sec = math.max(0, math.min(3600, now - wStart)),
+			kind = tostring(ev.kind or "disconnect"),
+			reason = tostring(ev.reason or ""):sub(1, 80),
+		}
+		if tonumber(ev.code) ~= nil then
+			entry.code = tonumber(ev.code)
+		end
+		if ev.target ~= nil and tostring(ev.target) ~= "" then
+			entry.target = tostring(ev.target):sub(1, 24)
+		end
+		if tonumber(ev.downtimeSec) ~= nil then
+			entry.downtimeSec = math.max(0, math.floor(tonumber(ev.downtimeSec) or 0))
+		end
+		buf.rejoinEvents[#buf.rejoinEvents + 1] = entry
 		saveBufNow()
 	end
 
@@ -2900,6 +3054,7 @@ _G.BlueHiveSync._mods["readers/telemetry"] = function()
 				perf = asArr(buf.perf),
 				balloon = asArr(buf.balloon),
 				hiveChanges = asArr(buf.hiveChanges),
+				rejoinEvents = asArr(buf.rejoinEvents),
 				pollen = pollenOut,
 				abilities = {
 					collectibles = Stats.diffNumericMaps(buf.startCollectibles, endCollectibles, 80),
@@ -4930,6 +5085,78 @@ _G.BlueHiveSync._mods["monitor/webhook"] = function()
 		return Webhook.Send(embed)
 	end
 
+	function Webhook.SendDisconnectNotification(errText, errCode, willRejoin, fieldName, blessing)
+		local codeNum = tonumber(errCode) or 0
+		local isRejoin = (willRejoin == true)
+		local authorLabel = isRejoin and "DISCONNECTED · REJOINING" or "DISCONNECTED"
+		local authorIcon = isRejoin and "mon-reset" or "mon-alert"
+		local color = isRejoin and Webhook.COLORS.AMBER or Webhook.COLORS.RED
+		local uid = U.trim(G.Config.monitor.discordUserId)
+		local mention = (not isRejoin and uid ~= "") and ("<@" .. uid .. "> ") or nil
+
+		local fields = {
+			{
+				name = "Error",
+				value = "`" .. tostring(errText or "Disconnected"):sub(1, 180) .. "`",
+				inline = false,
+			},
+			{
+				name = "Code",
+				value = codeNum > 0 and string.format("`%d`", codeNum) or "`—`",
+				inline = true,
+			},
+			{
+				name = "Field",
+				value = "`" .. tostring(fieldName or "Unknown") .. "`",
+				inline = true,
+			},
+			{
+				name = "Blessing",
+				value = string.format("`x%d`", tonumber(blessing) or 0),
+				inline = true,
+			},
+		}
+
+		local embed = {
+			author = makeAuthor(authorLabel, authorIcon),
+			title = (LP and LP.Name) or "Host",
+			color = color,
+			description = isRejoin
+				and "Connection lost. HiveMind is attempting to rejoin automatically."
+				or "Connection lost. Auto-rejoin is paused or disabled.",
+			fields = U.arr(fields),
+		}
+		return Webhook.Send(embed, mention)
+	end
+
+	function Webhook.SendRejoinSuccessNotification(downtimeSec, isPrivate, playerCount, maxPlayers)
+		local targetLbl = isPrivate and "Private (VIP)" or "Public / Same"
+		local embed = {
+			author = makeAuthor("REJOIN COMPLETE", "mon-pass"),
+			title = (LP and LP.Name) or "Host",
+			color = Webhook.COLORS.GREEN,
+			description = emoji("check") .. "Back in Bee Swarm Simulator with HiveMind active.",
+			fields = U.arr({
+				{
+					name = "Server Type",
+					value = "`" .. targetLbl .. "`",
+					inline = true,
+				},
+				{
+					name = fieldTitle("Downtime", "uptime"),
+					value = "`" .. formatPlaytime(tonumber(downtimeSec) or 0) .. "`",
+					inline = true,
+				},
+				{
+					name = fieldTitle("Players", "players"),
+					value = string.format("`%d / %d`", playerCount or 0, maxPlayers or 6),
+					inline = true,
+				},
+			}),
+		}
+		return Webhook.Send(embed)
+	end
+
 	G.Monitor.Webhook = Webhook
 	return Webhook
 end
@@ -6137,6 +6364,10 @@ _G.BlueHiveSync._mods["monitor/lag"] = function()
 			log("Info", string.format("Server reset sweep finished (%d other player(s) remaining)", remaining))
 
 			if autoLeave and G.State.alive then
+				local armRejoin = (m.autoRejoin == true) and (m.autoRejoinAfterReset == true) and G.Monitor and G.Monitor.Rejoin
+				if armRejoin and type(G.Monitor.Rejoin.MarkResetDisconnect) == "function" then
+					pcall(G.Monitor.Rejoin.MarkResetDisconnect)
+				end
 				if hook and G.IsMonitorWebhookConfigured() then
 					pcall(function()
 						hook.SendServerResetCompleteNotification(remaining, true)
@@ -6162,6 +6393,817 @@ _G.BlueHiveSync._mods["monitor/lag"] = function()
 
 	G.Monitor.Lag = Lag
 	return Lag
+end
+
+-- >>> module: monitor/antilag.lua
+_G.BlueHiveSync._mods["monitor/antilag"] = function()
+	-- monitor/antilag.lua — Safe, reversible mobile anti-lag preset (zero hooks, zero instance destruction).
+	local G = _G.BlueHiveSync
+	local Lighting = G.Services.Lighting
+
+	local AntiLag = {
+		Enabled = false,
+	}
+
+	local function captureBaseline()
+		if type(G._antiLagSnapshot) == "table" then
+			return G._antiLagSnapshot
+		end
+		local snap = {}
+		pcall(function()
+			local r = settings().Rendering
+			snap.qualityLevel = r.QualityLevel
+		end)
+		pcall(function()
+			if Lighting then
+				snap.globalShadows = Lighting.GlobalShadows
+				snap.fogEnd = Lighting.FogEnd
+			end
+		end)
+		pcall(function()
+			local tr = workspace and workspace.Terrain
+			if tr then
+				snap.waterWaveSize = tr.WaterWaveSize
+				snap.waterWaveSpeed = tr.WaterWaveSpeed
+				snap.waterReflectance = tr.WaterReflectance
+				snap.waterTransparency = tr.WaterTransparency
+			end
+		end)
+		G._antiLagSnapshot = snap
+		return snap
+	end
+
+	function AntiLag.Apply(enabled)
+		local on = (enabled == true)
+		if on then
+			captureBaseline()
+			pcall(function()
+				settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+			end)
+			pcall(function()
+				if Lighting then
+					Lighting.GlobalShadows = false
+					Lighting.FogEnd = 1000000000
+				end
+			end)
+			pcall(function()
+				local tr = workspace and workspace.Terrain
+				if tr then
+					tr.WaterWaveSize = 0
+					tr.WaterWaveSpeed = 0
+					tr.WaterReflectance = 0
+					tr.WaterTransparency = 0
+				end
+			end)
+			AntiLag.Enabled = true
+			return true
+		end
+		return AntiLag.Restore()
+	end
+
+	function AntiLag.Restore()
+		local snap = G._antiLagSnapshot
+		if type(snap) == "table" then
+			pcall(function()
+				if snap.qualityLevel ~= nil then
+					settings().Rendering.QualityLevel = snap.qualityLevel
+				end
+			end)
+			pcall(function()
+				if Lighting then
+					if snap.globalShadows ~= nil then
+						Lighting.GlobalShadows = snap.globalShadows
+					end
+					if snap.fogEnd ~= nil then
+						Lighting.FogEnd = snap.fogEnd
+					end
+				end
+			end)
+			pcall(function()
+				local tr = workspace and workspace.Terrain
+				if tr then
+					if snap.waterWaveSize ~= nil then
+						tr.WaterWaveSize = snap.waterWaveSize
+					end
+					if snap.waterWaveSpeed ~= nil then
+						tr.WaterWaveSpeed = snap.waterWaveSpeed
+					end
+					if snap.waterReflectance ~= nil then
+						tr.WaterReflectance = snap.waterReflectance
+					end
+					if snap.waterTransparency ~= nil then
+						tr.WaterTransparency = snap.waterTransparency
+					end
+				end
+			end)
+		end
+		AntiLag.Enabled = false
+		return true
+	end
+
+	G.Monitor.AntiLag = AntiLag
+	return AntiLag
+end
+
+-- >>> module: monitor/rejoin.lua
+_G.BlueHiveSync._mods["monitor/rejoin"] = function()
+	-- monitor/rejoin.lua — Opt-in Auto-Rejoin & Private Server Link handler (adapted from atlasbss for Delta Lua 5.1).
+	local G = _G.BlueHiveSync
+	local Players = G.Services.Players
+	local RS = G.Services.RS
+	local LP = G.Account.LP
+	local Env = G.Env
+	local U = G.Util
+
+	local function safeGetService(name)
+		local ok, svc = pcall(function()
+			return game:GetService(name)
+		end)
+		if ok then
+			return svc
+		end
+		return nil
+	end
+
+	local GuiService = G.Services.GuiService or safeGetService("GuiService")
+	local TeleportService = safeGetService("TeleportService")
+	local ExperienceService = safeGetService("ExperienceService")
+	local StarterGui = safeGetService("StarterGui")
+	local RunService = G.Services.RunService or safeGetService("RunService")
+
+	local SAME_SERVER_ATTEMPTS = 3
+	local PUBLIC_SERVER_ATTEMPTS = 5
+	local MAX_DELAY = 60
+	local TELEPORT_TIMEOUT = 15
+	local PRIVATE_SERVER_TIMEOUT = 30
+	local ALT_RESET_ARM_SEC = 45
+
+	local WATCHER_SRC = "-- Post-teleport recovery watcher for HiveMind Auto-Rejoin (embedded by scripts/build.mjs).\n-- Pure Lua 5.1; runs while the destination server is still loading.\nlocal source, loader, hivemindLoader, retries, placeId, linkCode, publicFallback = ...\n\nlocal okExp, ExperienceService = pcall(function()\n	return game:GetService(\"ExperienceService\")\nend)\nlocal okGui, GuiService = pcall(function()\n	return game:GetService(\"GuiService\")\nend)\nif not okExp or not ExperienceService or not okGui or not GuiService then\n	return\nend\n\nlocal function waitSec(sec)\n	if task and type(task.wait) == \"function\" then\n		task.wait(sec)\n	else\n		wait(sec)\n	end\nend\n\nlocal function findQueueFn()\n	local env = (type(getgenv) == \"function\" and getgenv()) or nil\n	local names = { \"queue_on_teleport\", \"queueonteleport\", \"queueteleport\" }\n	for i = 1, #names do\n		local n = names[i]\n		if env and type(env[n]) == \"function\" then\n			return env[n]\n		end\n		if type(_G[n]) == \"function\" then\n			return _G[n]\n		end\n	end\n	return nil\nend\n\nlocal queueFn = findQueueFn()\nlocal attemptsLeft = tonumber(retries) or 0\nlocal useFallback = (publicFallback == true)\n\nwhile not game:IsLoaded() do\n	waitSec(1)\n	local okCode, codeVal = pcall(function()\n		return GuiService:GetErrorCode().Value\n	end)\n	local code = (okCode and tonumber(codeVal)) or 0\n	if code >= 512 and code < 768 then\n		waitSec(5)\n		if queueFn and type(hivemindLoader) == \"string\" and hivemindLoader ~= \"\" then\n			pcall(queueFn, hivemindLoader)\n		end\n\n		local params = {\n			placeId = placeId,\n		}\n\n		-- 524 = PlaceLaunchUnauthorized (expired/unauthorized VIP link)\n		if attemptsLeft > 1 and code ~= 524 and type(linkCode) == \"string\" and linkCode ~= \"\" then\n			params.linkCode = linkCode\n			if queueFn and type(loader) == \"string\" and type(source) == \"string\" then\n				local fbStr = useFallback and \"true\" or \"false\"\n				local nextCmd = string.format(loader, source, loader, hivemindLoader, attemptsLeft - 1, placeId, linkCode, fbStr)\n				pcall(queueFn, nextCmd)\n			end\n			pcall(function()\n				ExperienceService:LaunchExperience(params)\n			end)\n			return\n		end\n\n		if useFallback then\n			pcall(function()\n				ExperienceService:LaunchExperience(params)\n			end)\n		end\n		return\n	end\nend"
+	local WATCHER_LOADER = "local s=%q loadstring(s)(s,%q,%q,%d,%d,%q,%s)"
+
+	local Rejoin = {
+		IsRejoining = false,
+		GaveUp = false,
+		Initialized = false,
+	}
+
+	local teleportFailed = false
+	local pendingResetDisconnect = false
+	local pendingResetAt = 0
+	local lastResetNoticeAt = 0
+	local lastDgt = nil
+	local lastDgtChangedAt = 0
+
+	local function mcfg()
+		return G.Config.monitor
+	end
+
+	local function log(actionType, msg)
+		if G.Monitor and G.Monitor.Logger then
+			G.Monitor.Logger.Log(actionType, msg)
+		end
+	end
+
+	local function notify(title, msg, kind)
+		if G.Notify then
+			pcall(G.Notify, title, msg, kind or "info")
+		end
+	end
+
+	local function notifyUI()
+		if G.UI and type(G.UI.UpdateMonitor) == "function" then
+			pcall(G.UI.UpdateMonitor)
+		end
+	end
+
+	local function findExecFn(names)
+		local env = (type(getgenv) == "function" and getgenv()) or nil
+		for i = 1, #names do
+			local n = names[i]
+			if env and type(env[n]) == "function" then
+				return env[n]
+			end
+			if type(_G[n]) == "function" then
+				return _G[n]
+			end
+		end
+		return nil
+	end
+
+	local function getClearQueueFn()
+		return findExecFn({
+			"clear_teleport_queue",
+			"clearteleportqueue",
+			"clearqueueonteleport",
+		})
+	end
+
+	local function getQueueFn()
+		return findExecFn({
+			"queue_on_teleport",
+			"queueonteleport",
+			"queueteleport",
+		})
+	end
+
+	local function getLoaderCommand()
+		local url = (G.Const and G.Const.LOADER_URL) or "https://raw.githubusercontent.com/roja-projects-only/HiveMind/main/main.lua"
+		return 'loadstring(game:HttpGet("' .. url .. '"))()'
+	end
+
+	local function waitWhile(pred, timeoutSec)
+		local limit = tonumber(timeoutSec) or 2
+		local deadline = os.clock() + limit
+		while pred() do
+			if os.clock() >= deadline then
+				return false
+			end
+			if RunService and RunService.Heartbeat then
+				RunService.Heartbeat:Wait()
+			else
+				Env.tWait(0.1)
+			end
+		end
+		return true
+	end
+
+	local function readErrorCode()
+		if not GuiService then
+			return 0
+		end
+		local ok, val = pcall(function()
+			return GuiService:GetErrorCode().Value
+		end)
+		if ok and type(val) == "number" then
+			return val
+		end
+		return 0
+	end
+
+	local function readIsPrivateServer()
+		local ok, id = pcall(function()
+			return game.PrivateServerId
+		end)
+		return ok and type(id) == "string" and id ~= ""
+	end
+
+	local function recordTelemetryEvent(ev)
+		if G.Telemetry and type(G.Telemetry.recordRejoinEvent) == "function" then
+			pcall(G.Telemetry.recordRejoinEvent, ev)
+		end
+	end
+
+	function Rejoin.ParseLinkCode(link)
+		if type(link) ~= "string" then
+			return nil, "invalid"
+		end
+		local trimmed = U.trim(link)
+		if trimmed == "" then
+			return nil, "empty"
+		end
+		local code = string.match(trimmed, "[?&]privateServerLinkCode=([%w_%-]+)")
+			or string.match(trimmed, "[?&]linkCode=([%w_%-]+)")
+			or string.match(trimmed, "^(%d+)$")
+		if code and code ~= "" then
+			return code, nil
+		end
+		if string.find(trimmed, "share", 1, true) and string.find(trimmed, "code=", 1, true) then
+			return nil, "share_link"
+		end
+		return nil, "invalid"
+	end
+
+	function Rejoin.ValidateLink(link, notifyOnError)
+		local code, errKind = Rejoin.ParseLinkCode(link)
+		if code then
+			return true, code, nil
+		end
+		if errKind == "empty" then
+			return true, nil, nil
+		end
+		local msg = "Private server link must contain privateServerLinkCode= (or a numeric code)."
+		if errKind == "share_link" then
+			msg = "Open this link in a browser first and copy the URL that has privateServerLinkCode in it."
+		end
+		if notifyOnError then
+			notify("Private Server", msg, "err")
+		end
+		return false, nil, msg
+	end
+
+	function Rejoin.FlushBeforeTeleport(targetKind)
+		local ST = G.State
+		if ST then
+			ST.rejoinStartedAt = os.time()
+			ST.rejoinTarget = tostring(targetKind or "vip")
+			local monRunning = (G.Monitor and G.Monitor.State and G.Monitor.State.IsRunning == true)
+			if monRunning then
+				ST.wasMonitorRunning = true
+			end
+		end
+		if G.Telemetry and type(G.Telemetry.saveBuf) == "function" then
+			pcall(G.Telemetry.saveBuf)
+		end
+		if type(G.SaveRuntimeState) == "function" then
+			pcall(G.SaveRuntimeState)
+		end
+	end
+
+	local function queueLoaderAndWatcher(linkCode)
+		local m = mcfg()
+		if not m.autoRejoinQueueLoader then
+			return
+		end
+		local clearFn = getClearQueueFn()
+		if clearFn then
+			pcall(clearFn)
+		end
+		local queueFn = getQueueFn()
+		if not queueFn then
+			return
+		end
+		local loaderCmd = getLoaderCommand()
+		pcall(queueFn, loaderCmd)
+
+		local placeholder = "__REJOIN_" .. "WATCHER_SOURCE__"
+		if type(WATCHER_SRC) == "string" and WATCHER_SRC ~= "" and WATCHER_SRC ~= placeholder and type(linkCode) == "string" and linkCode ~= "" then
+			local fbStr = (m.autoRejoinPublicFallback == true) and "true" or "false"
+			local okFmt, watcherCmd = pcall(
+				string.format,
+				WATCHER_LOADER,
+				WATCHER_SRC,
+				WATCHER_LOADER,
+				loaderCmd,
+				PUBLIC_SERVER_ATTEMPTS,
+				game.PlaceId,
+				linkCode,
+				fbStr
+			)
+			if okFmt and watcherCmd then
+				pcall(queueFn, watcherCmd)
+			end
+		end
+	end
+
+	function Rejoin.JoinPrivateServer(opts)
+		local m = mcfg()
+		local link = (opts and opts.link) or m.privateServerLink or ""
+		if U.trim(link) == "" then
+			notify("Private Server", "Add a private server link in Config first.", "err")
+			return false, "Missing private server link"
+		end
+		local code, errKind = Rejoin.ParseLinkCode(link)
+		if not code then
+			local msg = (errKind == "share_link")
+				and "Open this link in a browser first and copy the URL that has privateServerLinkCode in it."
+				or "The link needs to have privateServerLinkCode in it."
+			notify("Private Server", msg, "err")
+			return false, msg
+		end
+		if not ExperienceService then
+			local msg = "ExperienceService unavailable in this executor."
+			notify("Private Server", msg, "err")
+			return false, msg
+		end
+
+		Rejoin.FlushBeforeTeleport("vip")
+		queueLoaderAndWatcher(code)
+		log("Info", "Launching private server (placeId " .. tostring(game.PlaceId) .. ")")
+
+		local ok, res = pcall(function()
+			return ExperienceService:LaunchExperience({
+				placeId = game.PlaceId,
+				linkCode = code,
+			})
+		end)
+
+		if ok and type(res) == "string" and res ~= "" and TeleportService then
+			pcall(function()
+				TeleportService:TeleportToPlaceInstance(game.PlaceId, res, LP)
+			end)
+		end
+
+		if not ok then
+			local errMsg = "Failed to join private server: " .. tostring(res)
+			log("Error", errMsg)
+			notify("Private Server", errMsg, "err")
+			return false, errMsg
+		end
+
+		return true, "Joining private server..."
+	end
+
+	local function tryTeleportLoop(attempts, targetKind, teleportFn)
+		local retryDelay = 5
+		for i = 1, attempts do
+			if not G.State.alive then
+				return false
+			end
+			Env.tWait(retryDelay)
+			retryDelay = math.min(retryDelay * 2, MAX_DELAY)
+
+			if not mcfg().autoRejoin then
+				return false
+			end
+			if TeleportService then
+				pcall(function()
+					TeleportService:TeleportCancel()
+				end)
+			end
+			teleportFailed = false
+			Rejoin.FlushBeforeTeleport(targetKind)
+			log("Info", string.format("Rejoin attempt %d/%d (%s)", i, attempts, targetKind))
+
+			local ok, err = pcall(teleportFn)
+			if ok then
+				waitWhile(function()
+					return not teleportFailed and G.State.alive
+				end, TELEPORT_TIMEOUT)
+			else
+				log("Error", "Rejoin teleport failed: " .. tostring(err))
+			end
+		end
+		return false
+	end
+
+	function Rejoin.MarkResetDisconnect()
+		pendingResetDisconnect = true
+		pendingResetAt = os.clock()
+		recordTelemetryEvent({
+			kind = "lag_reset",
+			reason = "VIP server lag/uptime reset",
+		})
+		Rejoin.FlushBeforeTeleport("vip")
+		log("Info", "VIP Lag-Reset handshake armed — will auto-rejoin fresh server after cooldown")
+	end
+
+	local function sendDisconnectWebhook(errText, errCode, willRejoin)
+		local m = mcfg()
+		if m.autoRejoinNotifyWebhook ~= true or not G.IsMonitorWebhookConfigured() then
+			return
+		end
+		local hook = G.Monitor and G.Monitor.Webhook
+		if not hook or type(hook.SendDisconnectNotification) ~= "function" then
+			return
+		end
+		local fieldName = (G.Live and G.Live.field) or "Unknown"
+		local blessing = (G.Live and G.Live.blessing) or 0
+		pcall(hook.SendDisconnectNotification, errText, errCode, willRejoin, fieldName, blessing)
+	end
+
+	function Rejoin.TriggerRejoin(errText, opts)
+		if Rejoin.IsRejoining or Rejoin.GaveUp then
+			return false, "Rejoin already active"
+		end
+		opts = opts or {}
+		local m = mcfg()
+		local isReset = (opts.isReset == true)
+		local isAltFollow = (opts.isAltFollow == true)
+		local evKind = opts.kind or (isReset and "lag_reset" or (isAltFollow and "alt_follow" or "disconnect"))
+		local errCode = tonumber(opts.code) or readErrorCode()
+		local reasonStr = tostring(errText or "Disconnected")
+
+		Rejoin.IsRejoining = true
+		notifyUI()
+
+		recordTelemetryEvent({
+			kind = evKind,
+			code = errCode > 0 and errCode or nil,
+			reason = reasonStr,
+		})
+		Rejoin.FlushBeforeTeleport("vip")
+
+		Env.tSpawn(function()
+			sendDisconnectWebhook(reasonStr, errCode, true)
+
+			if isReset then
+				local delaySec = tonumber(m.autoRejoinResetDelaySec) or 15
+				log("Info", string.format("Waiting %ds for Roblox to close laggy VIP server...", delaySec))
+				Env.tWait(delaySec)
+			elseif isAltFollow then
+				local delaySec = tonumber(m.altFollowResetDelaySec) or 20
+				log("Info", string.format("Alt-Follow-Reset: waiting %ds for fresh VIP server...", delaySec))
+				Env.tWait(delaySec)
+			end
+
+			local placeId = game.PlaceId
+			local jobId = game.JobId
+			local linkCode = Rejoin.ParseLinkCode(m.privateServerLink or "")
+
+			if linkCode then
+				queueLoaderAndWatcher(linkCode)
+				teleportFailed = false
+				local okVip = Rejoin.JoinPrivateServer({ link = m.privateServerLink })
+				if okVip then
+					waitWhile(function()
+						return not teleportFailed and G.State.alive
+					end, PRIVATE_SERVER_TIMEOUT)
+				end
+			else
+				queueLoaderAndWatcher(nil)
+			end
+
+			if not isReset and not isAltFollow and TeleportService and jobId and jobId ~= "" then
+				tryTeleportLoop(SAME_SERVER_ATTEMPTS, "same_server", function()
+					TeleportService:TeleportToPlaceInstance(placeId, jobId, LP)
+				end)
+			end
+
+			if m.autoRejoinPublicFallback == true and TeleportService then
+				tryTeleportLoop(PUBLIC_SERVER_ATTEMPTS, "public", function()
+					TeleportService:Teleport(placeId, LP)
+				end)
+			end
+
+			Rejoin.GaveUp = true
+			Rejoin.IsRejoining = false
+			if TeleportService then
+				pcall(function()
+					TeleportService:TeleportCancel()
+				end)
+			end
+			log("Error", "Auto-rejoin exhausted all attempts — stopping.")
+			if StarterGui then
+				pcall(function()
+					StarterGui:SetCore("DevConsoleVisible", true)
+				end)
+			end
+			notifyUI()
+		end)
+
+		return true, "Rejoin started"
+	end
+
+	function Rejoin.RejoinNow()
+		Rejoin.GaveUp = false
+		local linkCode = Rejoin.ParseLinkCode(mcfg().privateServerLink or "")
+		if linkCode then
+			return Rejoin.JoinPrivateServer()
+		end
+		if not TeleportService then
+			return false, "TeleportService unavailable"
+		end
+		Rejoin.FlushBeforeTeleport("same_server")
+		queueLoaderAndWatcher(nil)
+		local ok, err = pcall(function()
+			TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP)
+		end)
+		if not ok then
+			return false, tostring(err)
+		end
+		return true, "Rejoining current server..."
+	end
+
+	function Rejoin.HandlePostRejoinBoot()
+		local ST = G.State
+		if not ST or ST.rejoinedFromHiveMind ~= true then
+			return
+		end
+		local downtime = tonumber(ST.rejoinDowntimeSec) or 0
+		local isPrivate = readIsPrivateServer()
+		local targetLbl = isPrivate and "vip" or ((ST.rejoinTarget ~= "" and ST.rejoinTarget) or "public")
+
+		recordTelemetryEvent({
+			kind = "rejoin",
+			target = targetLbl,
+			downtimeSec = downtime,
+			reason = isPrivate and "Returned to private server" or "Returned to server",
+		})
+
+		local m = mcfg()
+		if ST.wasMonitorRunning == true and m.autoResumeMonitor == true then
+			if G.Monitor and G.Monitor.Engine and G.Monitor.State and not G.Monitor.State.IsRunning then
+				log("Start", "Resuming VIP Server Monitor after rejoin")
+				pcall(G.Monitor.Engine.Start)
+			end
+		end
+
+		if m.autoRejoinNotifyWebhook == true and G.IsMonitorWebhookConfigured() then
+			local hook = G.Monitor and G.Monitor.Webhook
+			if hook and type(hook.SendRejoinSuccessNotification) == "function" then
+				local pCount = #Players:GetPlayers()
+				local maxP = m.maxPlayers or 6
+				Env.tSpawn(function()
+					pcall(hook.SendRejoinSuccessNotification, downtime, isPrivate, pCount, maxP)
+				end)
+			end
+		end
+
+		log("Info", string.format("Rejoin complete (%s, downtime %ds)", targetLbl, downtime))
+		ST.rejoinedFromHiveMind = false
+		ST.rejoinStartedAt = 0
+		ST.wasMonitorRunning = false
+		if type(G.SaveRuntimeState) == "function" then
+			pcall(G.SaveRuntimeState)
+		end
+	end
+
+	function Rejoin.TickWatchdog()
+		local m = mcfg()
+		if m.freezeWatchdogEnabled ~= true or m.autoRejoin ~= true then
+			lastDgt = nil
+			lastDgtChangedAt = 0
+			return
+		end
+		if Rejoin.IsRejoining or (G.Monitor and G.Monitor.Lag and G.Monitor.Lag.IsResetting) then
+			return
+		end
+		local ok, dgt = pcall(function()
+			return workspace.DistributedGameTime
+		end)
+		if not ok or type(dgt) ~= "number" or dgt ~= dgt then
+			return
+		end
+		local now = os.clock()
+		if lastDgt == nil or dgt ~= lastDgt then
+			lastDgt = dgt
+			lastDgtChangedAt = now
+			return
+		end
+		local stalledSec = now - lastDgtChangedAt
+		local limit = tonumber(m.freezeWatchdogSec) or 90
+		if stalledSec >= limit then
+			local msg = string.format("Soft-freeze / silent stall (%ds)", math.floor(stalledSec))
+			log("Error", msg)
+			lastDgtChangedAt = now
+			Rejoin.TriggerRejoin(msg, { kind = "soft_freeze" })
+		end
+	end
+
+	local function isResetChatMessage(text)
+		if type(text) ~= "string" or text == "" then
+			return false
+		end
+		local low = string.lower(text)
+		if string.find(low, "reset vip server", 1, true) then
+			return true
+		end
+		if string.find(low, "refresh vip server", 1, true) then
+			return true
+		end
+		if string.find(low, "kicking everyone", 1, true) and string.find(low, "rejoin", 1, true) then
+			return true
+		end
+		return false
+	end
+
+	local function onChatNotice(text, senderUserId)
+		if senderUserId ~= nil and LP and senderUserId == LP.UserId then
+			return
+		end
+		if isResetChatMessage(text) then
+			lastResetNoticeAt = os.clock()
+			log("Info", "Detected VIP reset notice in chat — Alt-Follow-Reset armed (" .. tostring(ALT_RESET_ARM_SEC) .. "s)")
+		end
+	end
+
+	local function onErrorMessageChanged(err)
+		if type(err) ~= "string" or err == "" then
+			return
+		end
+		if Rejoin.GaveUp or Rejoin.IsRejoining then
+			return
+		end
+		local m = mcfg()
+		local errCode = readErrorCode()
+		local now = os.clock()
+		local isReset = pendingResetDisconnect and (now - pendingResetAt) < 30
+		if isReset then
+			pendingResetDisconnect = false
+		end
+
+		local low = string.lower(err)
+		local isAltFollow = (m.altFollowReset == true) and not isReset and (
+			(lastResetNoticeAt > 0 and (now - lastResetNoticeAt) <= ALT_RESET_ARM_SEC)
+			or (errCode == 267 and string.find(low, "reset", 1, true) ~= nil)
+		)
+
+		-- Intentional manual disconnect by the player (not initiated by Lag.ResetServer)
+		if err == "DisconnectClientRequest" and not isReset then
+			return
+		end
+
+		-- Error 273: Same account launched from a different device
+		local isSameAccount = (errCode == 273) or (string.find(low, "same account", 1, true) ~= nil)
+		if isSameAccount and m.autoRejoinSkipSameAccount == true then
+			log("Ban", "Error 273 (same account on another device) — pausing auto-rejoin to avoid kick loop")
+			recordTelemetryEvent({
+				kind = "disconnect",
+				code = errCode > 0 and errCode or 273,
+				reason = err,
+			})
+			Env.tSpawn(function()
+				sendDisconnectWebhook(err, errCode > 0 and errCode or 273, false)
+			end)
+			return
+		end
+
+		if m.autoRejoin ~= true then
+			recordTelemetryEvent({
+				kind = "disconnect",
+				code = errCode > 0 and errCode or nil,
+				reason = err,
+			})
+			Env.tSpawn(function()
+				sendDisconnectWebhook(err, errCode, false)
+			end)
+			return
+		end
+
+		Rejoin.TriggerRejoin(err, {
+			code = errCode,
+			isReset = isReset,
+			isAltFollow = isAltFollow,
+		})
+	end
+
+	function Rejoin.Init()
+		if Rejoin.Initialized then
+			return Rejoin
+		end
+		Rejoin.Initialized = true
+		Rejoin.IsRejoining = false
+		Rejoin.GaveUp = false
+		teleportFailed = false
+
+		local conns = G.State.conns
+		if TeleportService and TeleportService.TeleportInitFailed then
+			local okC, conn = pcall(function()
+				return TeleportService.TeleportInitFailed:Connect(function(player)
+					if player == LP then
+						teleportFailed = true
+					end
+				end)
+			end)
+			if okC and conn then
+				conns[#conns + 1] = conn
+			end
+		end
+
+		if GuiService and GuiService.ErrorMessageChanged then
+			local okG, conn = pcall(function()
+				return GuiService.ErrorMessageChanged:Connect(onErrorMessageChanged)
+			end)
+			if okG and conn then
+				conns[#conns + 1] = conn
+			end
+		end
+
+		-- Passive Alt-Follow-Reset chat listeners (100% read-only)
+		local tcs = safeGetService("TextChatService")
+		if tcs and tcs.MessageReceived then
+			local okT, conn = pcall(function()
+				return tcs.MessageReceived:Connect(function(msg)
+					if not msg then
+						return
+					end
+					local uid = nil
+					if msg.TextSource then
+						uid = msg.TextSource.UserId
+					end
+					onChatNotice(msg.Text, uid)
+				end)
+			end)
+			if okT and conn then
+				conns[#conns + 1] = conn
+			end
+		end
+
+		local defChat = RS and RS:FindFirstChild("DefaultChatSystemChatEvents")
+		local onMsg = defChat and defChat:FindFirstChild("OnMessageDoneFiltering")
+		if onMsg and onMsg.OnClientEvent then
+			local okL, conn = pcall(function()
+				return onMsg.OnClientEvent:Connect(function(data)
+					if type(data) == "table" then
+						onChatNotice(data.Message, data.SpeakerUserId)
+					end
+				end)
+			end)
+			if okL and conn then
+				conns[#conns + 1] = conn
+			end
+		end
+
+		return Rejoin
+	end
+
+	function Rejoin.GetStatusLabel()
+		local m = mcfg()
+		if Rejoin.IsRejoining then
+			return "Rejoin: REJOINING..."
+		end
+		if m.autoRejoin ~= true then
+			return "Rejoin: OFF"
+		end
+		local code = Rejoin.ParseLinkCode(m.privateServerLink or "")
+		if code then
+			return "Rejoin: VIP ON"
+		end
+		return "Rejoin: Same-Server ON"
+	end
+
+	G.Monitor.Rejoin = Rejoin
+	return Rejoin
 end
 
 -- >>> module: ui/theme.lua
@@ -7211,6 +8253,7 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 		local fLag = UI.monTab.Folder("Server Health & Reset (—)", true, true)
 		local lagLbl = fLag:Label("Ping: — · PhysFPS: — · Up: —", C.Mut)
 		local autoLbl = fLag:Label("Auto-Reset: Lag OFF · Uptime OFF", C.Mut)
+		local rejoinLbl = fLag:Label("Rejoin: OFF", C.Mut)
 
 		local function defaultResetLabel()
 			if mcfg.autoLeaveOnReset then
@@ -7250,6 +8293,15 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 				G.Notify("Server Reset", msg, ok and "warn" or "err")
 			end
 		end, C.Red)
+
+		fLag:Button("Join Private Server", function()
+			local Rejoin = G.Monitor and G.Monitor.Rejoin
+			if Rejoin and type(Rejoin.JoinPrivateServer) == "function" then
+				Rejoin.JoinPrivateServer()
+			elseif G.Notify then
+				G.Notify("Private Server", "Rejoin module unavailable.", "err")
+			end
+		end, C.Sky)
 
 		UI.SyncMonitorLabels = function()
 			if manualBtn then
@@ -7470,6 +8522,15 @@ _G.BlueHiveSync._mods["ui/monitor_tab"] = function()
 					local lagFlag = snap.autoResetOnLag and "ON" or "OFF"
 					local upFlag = (snap.maxUptimeResetHours and snap.maxUptimeResetHours > 0) and (tostring(snap.maxUptimeResetHours) .. "h") or "OFF"
 					autoLbl.Set(string.format("Auto-Reset: Lag %s · Uptime %s", lagFlag, upFlag), (snap.autoResetOnLag or (snap.maxUptimeResetHours and snap.maxUptimeResetHours > 0)) and C.Sky or C.Mut)
+				end
+
+				if G.Monitor and G.Monitor.Rejoin and type(G.Monitor.Rejoin.GetStatusLabel) == "function" then
+					local rTxt = G.Monitor.Rejoin.GetStatusLabel()
+					local rCol = mcfg.autoRejoin and C.Grn or C.Mut
+					if G.Monitor.Rejoin.IsRejoining then
+						rCol = C.Gold
+					end
+					rejoinLbl.Set(rTxt, rCol)
 				end
 			end)
 			updating = false
@@ -7866,6 +8927,99 @@ _G.BlueHiveSync._mods["ui/config_tab"] = function()
 			mcfg.vipServerId = v
 			G.SaveConfig()
 		end, false)
+
+		local fRejoin = UI.cfgTab.Folder("Auto Rejoin & Private Server", true, false)
+		fRejoin:Switch("Auto Rejoin on Disconnect", mcfg.autoRejoin, function(v)
+			mcfg.autoRejoin = v
+			G.SaveConfig()
+			if UI.UpdateMonitor then
+				UI.UpdateMonitor()
+			end
+		end, "Automatically rejoins after disconnects using your private server link (or same server).")
+		fRejoin:Switch("Public Server Fallback", mcfg.autoRejoinPublicFallback, function(v)
+			mcfg.autoRejoinPublicFallback = v
+			G.SaveConfig()
+		end, "If OFF (recommended for VIP hosts), never joins a random public server.")
+
+		local vipLinkIn = fRejoin:TextBox("Private Server Link", mcfg.privateServerLink, function(v)
+			local Rejoin = G.Monitor and G.Monitor.Rejoin
+			if Rejoin and type(Rejoin.ValidateLink) == "function" then
+				local ok = Rejoin.ValidateLink(v, true)
+				if not ok then
+					return
+				end
+			end
+			mcfg.privateServerLink = U.trim(v)
+			G.SaveConfig()
+			if UI.UpdateMonitor then
+				UI.UpdateMonitor()
+			end
+		end, true)
+
+		fRejoin:Button("Join Private Server", function()
+			local Rejoin = G.Monitor and G.Monitor.Rejoin
+			if not Rejoin then
+				return
+			end
+			local curLink = U.trim(vipLinkIn.Get())
+			if curLink ~= "" then
+				local okVal = Rejoin.ValidateLink(curLink, true)
+				if not okVal then
+					return
+				end
+				mcfg.privateServerLink = curLink
+				G.SaveConfig()
+			end
+			Rejoin.JoinPrivateServer()
+		end, C.Sky)
+
+		fRejoin:Switch("Queue HiveMind on Teleport", mcfg.autoRejoinQueueLoader, function(v)
+			mcfg.autoRejoinQueueLoader = v
+			G.SaveConfig()
+		end, "Reloads HiveMind and the recovery watcher automatically after teleporting.")
+		fRejoin:Switch("Auto-Rejoin After Lag Reset", mcfg.autoRejoinAfterReset, function(v)
+			mcfg.autoRejoinAfterReset = v
+			G.SaveConfig()
+		end, "Waits after Kick All & Reset Server, then joins the fresh VIP instance.")
+		fRejoin:NumberInput("Reset Wait (s)", mcfg.autoRejoinResetDelaySec, 5, 60, false, function(n)
+			mcfg.autoRejoinResetDelaySec = n
+			G.SaveConfig()
+		end)
+		fRejoin:Switch("Alt Follow VIP Reset", mcfg.altFollowReset, function(v)
+			mcfg.altFollowReset = v
+			G.SaveConfig()
+		end, "Detects the host reset chat notice and rejoins behind Main after a delay.")
+		fRejoin:NumberInput("Alt Wait (s)", mcfg.altFollowResetDelaySec, 5, 90, false, function(n)
+			mcfg.altFollowResetDelaySec = n
+			G.SaveConfig()
+		end)
+		fRejoin:Switch("Pause on Err 273 (Same Acct)", mcfg.autoRejoinSkipSameAccount, function(v)
+			mcfg.autoRejoinSkipSameAccount = v
+			G.SaveConfig()
+		end, "Prevents kick loops when logging into the same account on another device.")
+		fRejoin:Switch("Resume Monitor After Rejoin", mcfg.autoResumeMonitor, function(v)
+			mcfg.autoResumeMonitor = v
+			G.SaveConfig()
+		end, "Restarts VIP Monitor automatically if it was active before rejoining.")
+		fRejoin:Switch("Discord Disconnect Alerts", mcfg.autoRejoinNotifyWebhook, function(v)
+			mcfg.autoRejoinNotifyWebhook = v
+			G.SaveConfig()
+		end, "Sends disconnect & rejoin summary embeds to your Monitor webhook.")
+		fRejoin:Switch("Soft-Freeze Watchdog", mcfg.freezeWatchdogEnabled, function(v)
+			mcfg.freezeWatchdogEnabled = v
+			G.SaveConfig()
+		end, "Triggers rejoin if server time freezes silently with no error popup.")
+		fRejoin:NumberInput("Freeze Timeout (s)", mcfg.freezeWatchdogSec, 30, 300, false, function(n)
+			mcfg.freezeWatchdogSec = n
+			G.SaveConfig()
+		end)
+		fRejoin:Switch("Safe Mobile Anti-Lag", mcfg.safeAntiLag, function(v)
+			mcfg.safeAntiLag = v
+			G.SaveConfig()
+			if G.Monitor and G.Monitor.AntiLag then
+				G.Monitor.AntiLag.Apply(v)
+			end
+		end, "Lowers graphics quality, disables shadows & water waves (reversible, zero hooks).")
 	end
 
 	G.UI.ConfigTab = ConfigTab
@@ -8046,6 +9200,8 @@ _G.BlueHiveSync._mods["init"] = function()
 	local MonWebhook = G.Require("monitor/webhook")
 	local MonEngine = G.Require("monitor/engine")
 	local MonLag = G.Require("monitor/lag")
+	local MonAntiLag = G.Require("monitor/antilag")
+	local MonRejoin = G.Require("monitor/rejoin")
 
 	-- UI
 	G.Require("ui/theme")
@@ -8057,6 +9213,10 @@ _G.BlueHiveSync._mods["init"] = function()
 	local LogsTab = G.Require("ui/logs_tab")
 
 	MonEngine.Init()
+	MonRejoin.Init()
+	if G.Config.monitor.safeAntiLag == true then
+		pcall(MonAntiLag.Apply, true)
+	end
 
 	local winObj = Win.create()
 	Tabs.build(winObj, MonitorTab.build, WebhooksTab.build, ConfigTab.build, LogsTab.build)
@@ -8103,6 +9263,19 @@ _G.BlueHiveSync._mods["init"] = function()
 		MonitorState = G.Monitor.State,
 		Logger = MonLogger,
 		Lag = MonLag,
+		AntiLag = MonAntiLag,
+		Rejoin = MonRejoin,
+		joinPrivateServer = function()
+			return MonRejoin.JoinPrivateServer()
+		end,
+		rejoin = function()
+			return MonRejoin.RejoinNow()
+		end,
+		setAntiLag = function(enabled)
+			G.Config.monitor.safeAntiLag = (enabled == true)
+			G.SaveConfig()
+			return MonAntiLag.Apply(enabled == true)
+		end,
 		start = function()
 			return MonEngine.Start()
 		end,
@@ -8248,9 +9421,12 @@ _G.BlueHiveSync._mods["init"] = function()
 
 		Env.tWait(1)
 		if ST.alive then
-			if cfg.monitor.autoStart == true then
+			if ST.rejoinedFromHiveMind == true then
+				pcall(MonRejoin.HandlePostRejoinBoot)
+			end
+			if cfg.monitor.autoStart == true and not G.Monitor.State.IsRunning then
 				pcall(MonEngine.Start)
-			else
+			elseif not G.Monitor.State.IsRunning then
 				pcall(MonEngine.ScanOnly)
 			end
 		end
@@ -8312,6 +9488,7 @@ _G.BlueHiveSync._mods["init"] = function()
 			if c >= nextLag then
 				nextLag = c + 5
 				pcall(MonLag.Tick)
+				pcall(MonRejoin.TickWatchdog)
 				lagTicked = true
 			end
 			if cfg.autoEnabled and not ST.sending and os.time() >= ST.nextAt then
